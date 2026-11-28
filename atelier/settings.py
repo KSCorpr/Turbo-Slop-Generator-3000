@@ -74,6 +74,7 @@ DEFAULT_PREFS: dict[str, Any] = {
     # "comfyui" (API HTTP locale, ex. http://127.0.0.1:8188).
     "generation_backend": "sdcpp",
     "comfyui_url": "http://127.0.0.1:8188",
+    "comfyui_krea_pixel_head": True,
     # EXPÉRIMENTAL : GPU dédié à l'encodeur de texte dans sd.cpp (--backend te=).
     # None = comportement normal (encodeur sur le GPU principal / déchargé RAM).
     "encoder_gpu_index": None,

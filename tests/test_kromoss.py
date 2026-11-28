@@ -50,7 +50,9 @@ class KromossTests(TestCase):
                              (sft[role].repo, sft[role].requested()))
         self.assertEqual(self.components["diffusion"].repo, "lodestones/Kromoss")
         self.assertEqual(self.components["diffusion"].requested(),
-                         "diffusion_models/kromoss_int8_convrot.safetensors")
+                         "diffusion_models/kromoss_int8_convrot_OPD-priming.safetensors")
+        self.assertIn("diffusion_models/kromoss_bf16_OPD-priming.safetensors", self.components["diffusion"].selectable)
+        self.assertIn("diffusion_models/kromoss_int8_convrot.safetensors", self.components["diffusion"].selectable)
         self.assertIn("diffusion_models/kromoss_bf16.safetensors", self.components["diffusion"].selectable)
         self.assertEqual(self.components["vae"].requested(), "vae/flux2-vae_small.safetensors")
         self.assertEqual(self.components["vae"].alternatives[1].repo, sft["vae"].repo)
@@ -81,7 +83,7 @@ class KromossTests(TestCase):
         with patch.object(kromoss.transfers, "hf_hub_download", return_value=str(path)) as download:
             model_catalog.install("kromoss:dmd2", log=lambda _: None)
         download.assert_called_once_with(repo_id=kromoss.REPO, filename=kromoss.FILENAME,
-                                         revision=kromoss.REVISION, local_dir=str(path.parent))
+                                         revision=kromoss.REVISION, local_dir=str(settings.LORA_DIR / "kromoss-dmd2"))
         self.assertTrue(model_catalog.ready("kromoss:dmd2"))
         path.write_bytes(b"broken")
         with self.assertRaisesRegex(ValueError, "Download.*Models"):

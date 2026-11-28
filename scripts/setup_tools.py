@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Installe les outils du Toolkit (Python embarqué, aucune commande à taper).
 
-Outils :
-  depth   -> Depth Anything V2 (Small) : carte de profondeur.
-  bg      -> RMBG-1.4 : suppression d'arrière-plan (PNG transparent).
+O utils / Tools :
+  depth   -> Depth Anything 3 (DA3-SMALL) : carte de profondeur.
+  bg      -> BiRefNet (ZhengPeng7/BiRefNet) : suppression d'arrière-plan (PNG transparent).
   sam     -> Segment Anything (facebook/sam-vit-base) : extraction d'objet au clic.
   describe -> Qwen2.5-VL-3B : image → prompt.
 
@@ -15,9 +15,12 @@ from __future__ import annotations
 
 import argparse
 import importlib.metadata
+import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request
+import zipfile
 from pathlib import Path
 
 try:
@@ -33,10 +36,14 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from atelier import settings  # noqa: E402
 from _torch_setup import ensure_torch_cuda, pin_numpy, sh  # noqa: E402
 
-# Modèle léger (~100 Mo) : rapide, tourne même sur Pascal (GTX 10xx) et en CPU.
-DEPTH_REPO = "depth-anything/Depth-Anything-V2-Small-hf"
-# RMBG-1.4 (~176 Mo) : code self-contained (pur torch), poids sur HF.
-BG_REPO = "briaai/RMBG-1.4"
+# Depth Anything 3 Small (~137 Mo) : pure PyTorch, pas besoin de pycolmap/open3d/xformers.
+DEPTH_REPO = "depth-anything/DA3-SMALL"
+DEPTH_REVISION = "e08cab65ca0ec38e7826075418411ab90cab4da3"
+DEPTH_SOURCE_REPO = "ByteDance-Seed/depth-anything-3"
+DEPTH_SOURCE_COMMIT = "3d835ec1a5802d64a8b8b15f817a1ab54809bfe4"
+# BiRefNet (~444 Mo) : détourage haute précision sous licence MIT.
+BG_REPO = "ZhengPeng7/BiRefNet"
+BG_REVISION = "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4"
 # Segment Anything (base, ~375 Mo) via transformers, depuis HF.
 SAM_REPO = "facebook/sam-vit-base"
 DESCRIBE_REPO = "Qwen/Qwen2.5-VL-3B-Instruct"
@@ -58,17 +65,7 @@ DIFFUSERS_PIN = "diffusers==0.33.1"
 NUMPY_PIN = "numpy>=1.24,<2"
 SPANDREL_PIN = "spandrel>=0.4,<0.5"
 
-# transformers : borne BASSE pour les quatre add-ons qui l'utilisent
-# (profondeur, detourage, SAM, description), borne HAUTE dictee par torch.
-#
-# « <5 » ne suffisait pas : les 4.5x recents importent
-# « from torch.distributed.tensor import DTensor », or ce module PUBLIC n'existe
-# qu'a partir de torch 2.5 (en 2.4 c'est torch.distributed._tensor). Sur notre
-# torch 2.4.1 ca donne un ImportError en cascade des que diffusers touche a
-# transformers. On reste donc dans la generation contemporaine de torch 2.4 /
-# diffusers 0.33.
-# ⚠️ Cette borne est liee a _torch_setup : si torch passe un jour en >= 2.5
-# (carte Blackwell, ou abandon de Pascal), elle peut etre relevee.
+# transformers : borne BASSE pour les add-ons qui l'utilisent, borne HAUTE dictée par torch.
 TRANSFORMERS_PIN = "transformers>=4.45,<4.50"
 
 # Paquets dont on IMPOSE la version, quoi qu'en disent les requirements amont.
@@ -78,30 +75,65 @@ _PINS = {"diffusers": DIFFUSERS_PIN, "numpy": NUMPY_PIN,
          "transformers": TRANSFORMERS_PIN}
 
 
+def _shared_constraints(folder: Path) -> Path:
+    constraints = folder / "torch-constraints.txt"
+    pins = [TRANSFORMERS_PIN, NUMPY_PIN]
+    for package in ("torch", "torchvision", "torchaudio"):
+        try:
+            pins.append(f"{package}=={importlib.metadata.version(package)}")
+        except importlib.metadata.PackageNotFoundError:
+            pass
+    constraints.write_text("\n".join(pins) + "\n", encoding="utf-8")
+    return constraints
+
+
+def _download_github_source(repo: str, commit: str, target: Path) -> None:
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        stage = Path(tmp)
+        archive = stage / "src.zip"
+        urllib.request.urlretrieve(f"https://github.com/{repo}/archive/{commit}.zip", archive)
+        with zipfile.ZipFile(archive) as zf:
+            zf.extractall(stage / "unpacked")
+        root_dir = next((stage / "unpacked").iterdir())
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.move(str(root_dir), target)
+
+
 def install_depth():
-    model_dir = settings.ROOT / "tools_repo" / "depth" / "model"
+    tool_dir = settings.ROOT / "tools_repo" / "depth"
+    model_dir = tool_dir / "model"
+    source_dir = tool_dir / "source"
+    tool_dir.mkdir(parents=True, exist_ok=True)
     ensure_torch_cuda()
-    print("Installation de transformers…")
-    sh([sys.executable, "-m", "pip", "install",
-        TRANSFORMERS_PIN, NUMPY_PIN, "pillow"])
-    print(f"\nDownloading the depth model ({DEPTH_REPO})…")
+    print("Installing Depth Anything 3 dependencies…")
+    with tempfile.TemporaryDirectory(prefix="da3 setup ") as tmp:
+        constraints = _shared_constraints(Path(tmp))
+        sh([sys.executable, "-m", "pip", "install", "-c", str(constraints),
+            "addict", "omegaconf", "einops", "opencv-python-headless<4.12",
+            "imageio", "safetensors", "huggingface_hub", "tqdm", "pillow", NUMPY_PIN])
+    print(f"Downloading Depth Anything 3 runtime ({DEPTH_SOURCE_REPO})…")
+    _download_github_source(DEPTH_SOURCE_REPO, DEPTH_SOURCE_COMMIT, source_dir)
+    print(f"\nDownloading Depth Anything 3 model ({DEPTH_REPO})…")
     from atelier.transfers import model_snapshot_download
     model_snapshot_download(repo_id=DEPTH_REPO, local_dir=str(model_dir))
-    pin_numpy()  # transformers peut réintroduire NumPy 2 -> on re-fige
-    print("\n[OK] Depth Anything V2 installed (depth + normals).")
+    pin_numpy()
+    print("\n[OK] Depth Anything 3 (DA3-SMALL) installed.")
 
 
 def install_bg():
     model_dir = settings.ROOT / "tools_repo" / "bg" / "model"
     ensure_torch_cuda()
-    print("Installation de transformers…")
-    sh([sys.executable, "-m", "pip", "install",
-        TRANSFORMERS_PIN, NUMPY_PIN, "scikit-image", "pillow"])
+    print("Installing BiRefNet dependencies (transformers, timm, kornia)…")
+    with tempfile.TemporaryDirectory(prefix="birefnet setup ") as tmp:
+        constraints = _shared_constraints(Path(tmp))
+        sh([sys.executable, "-m", "pip", "install", "-c", str(constraints),
+            TRANSFORMERS_PIN, NUMPY_PIN, "timm", "kornia", "einops", "scipy", "scikit-image", "pillow"])
     print(f"\nDownloading the background-removal model ({BG_REPO})…")
     from atelier.transfers import model_snapshot_download
     model_snapshot_download(repo_id=BG_REPO, local_dir=str(model_dir))
     pin_numpy()
-    print("\n[OK] RMBG-1.4 installed. Available in the Toolkit tab.")
+    print("\n[OK] BiRefNet installed. Available in the Toolkit tab.")
 
 
 def install_sam():

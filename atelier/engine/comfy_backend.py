@@ -97,6 +97,7 @@ def _collect_model_dirs() -> dict[str, list[str]]:
     diffusion_dirs: list[str] = []
     encoder_dirs: list[str] = []
     vae_dirs: list[str] = []
+    pixel_head_dirs: list[str] = []
 
     def _add(target: list[str], path: Path) -> None:
         text = str(path.resolve())
@@ -107,6 +108,7 @@ def _collect_model_dirs() -> dict[str, list[str]]:
         _add(diffusion_dirs, settings.MODELS_DIR)
         _add(encoder_dirs, settings.MODELS_DIR)
         _add(vae_dirs, settings.MODELS_DIR)
+        _add(pixel_head_dirs, settings.MODELS_DIR)
         for repo_dir in sorted(settings.MODELS_DIR.iterdir()):
             if not repo_dir.is_dir() or repo_dir.name.startswith("."):
                 continue
@@ -117,6 +119,7 @@ def _collect_model_dirs() -> dict[str, list[str]]:
                 ("diffusion_models", diffusion_dirs),
                 ("text_encoders", encoder_dirs),
                 ("vae", vae_dirs),
+                ("pixel_heads", pixel_head_dirs),
                 ("split_files/vae", vae_dirs),
                 ("split_files/diffusion_models", diffusion_dirs),
                 ("split_files/text_encoders", encoder_dirs),
@@ -128,6 +131,7 @@ def _collect_model_dirs() -> dict[str, list[str]]:
         _add(diffusion_dirs, settings.CUSTOM_DIR)
         _add(encoder_dirs, settings.CUSTOM_DIR)
         _add(vae_dirs, settings.CUSTOM_DIR)
+        _add(pixel_head_dirs, settings.CUSTOM_DIR)
     lora_dirs = [str(settings.LORA_DIR.resolve())] if settings.LORA_DIR.is_dir() else [str(settings.LORA_DIR)]
     return {
         "diffusion_models": diffusion_dirs,
@@ -135,6 +139,7 @@ def _collect_model_dirs() -> dict[str, list[str]]:
         "text_encoders": encoder_dirs,
         "clip": encoder_dirs,
         "vae": vae_dirs,
+        "pixel_heads": pixel_head_dirs,
         "loras": lora_dirs,
     }
 
@@ -151,6 +156,7 @@ def write_extra_model_paths() -> Path:
             "text_encoders": "\n".join(dirs["text_encoders"]),
             "clip": "\n".join(dirs["clip"]),
             "vae": "\n".join(dirs["vae"]),
+            "pixel_heads": "\n".join(dirs["pixel_heads"]),
             "loras": "\n".join(dirs["loras"]),
         }
     }
@@ -551,6 +557,7 @@ def build_workflow(
     uploaded_init: str | None,
     strength: float,
     vae_tiling: bool = True,
+    pixel_head_name: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Build a native ComfyUI API prompt graph for any catalog image model family."""
     graph: dict[str, dict[str, Any]] = {}
@@ -578,6 +585,16 @@ def build_workflow(
             "strength_model": float(weight),
         })
         model_ref = [lora_id, 0]
+
+    head_id: str | None = None
+    tap_id: str | None = None
+    if pixel_head_name and model.family.startswith("krea2"):
+        head_id = add("Krea2PixelHeadLoader", {
+            "head_name": pixel_head_name,
+            "precision": "bf16_trunk_fp32_out",
+        })
+        tap_id = add("Krea2PixelHeadTap", {"model": model_ref})
+        model_ref = [tap_id, 0]
 
     # 3) Text encoder (CLIP)
     clip_type = _CLIP_TYPE_BY_FAMILY.get(model.family, "stable_diffusion")
@@ -706,7 +723,14 @@ def build_workflow(
     })
 
     # 8) Decode + Save
-    if vae_tiling:
+    if head_id is not None and tap_id is not None:
+        dec_id = add("Krea2PixelDecode", {
+            "samples": [sampler_id, 0],
+            "pixel_head": [head_id, 0],
+            "pixel_tap": [tap_id, 1],
+            "output_scale": "1x",
+        })
+    elif vae_tiling:
         dec_id = add("VAEDecodeTiled", {
             "samples": [sampler_id, 0],
             "vae": vae_ref,
@@ -743,6 +767,7 @@ def generate(
     init_image: Path | None,
     strength: float,
     vae_tiling: bool = True,
+    use_pixel_head: bool = True,
     url: str | None = None,
     log: Callable[[str], None] | None = None,
 ) -> list[Path]:
@@ -815,6 +840,23 @@ def generate(
             "Your ComfyUI build does not expose `TextEncodeQwenImage21`. Update ComfyUI first."
         )
 
+    pixel_head_name: str | None = None
+    if use_pixel_head and model.family.startswith("krea2"):
+        head_info = _node_info(base, "Krea2PixelHeadLoader")
+        if (
+            head_info is not None
+            and _node_info(base, "Krea2PixelHeadTap") is not None
+            and _node_info(base, "Krea2PixelDecode") is not None
+        ):
+            avail_heads = _input_choices(head_info, "head_name")
+            for candidate in (addons.KREA2_PIXELHEAD_FILE, "krea2_pixel_head.safetensors"):
+                match = next((c for c in avail_heads if Path(c).name == candidate), None)
+                if match:
+                    pixel_head_name = match
+                    break
+            if pixel_head_name and log:
+                log(f"ComfyUI: Krea-2 PixelHead Zero-VAE decoding active (`{pixel_head_name}`).")
+
     uploaded_refs = [_upload_image(base, ref) for ref in ref_images]
     uploaded_init = _upload_image(base, init_image) if init_image else None
 
@@ -841,6 +883,7 @@ def generate(
         uploaded_init=uploaded_init,
         strength=strength,
         vae_tiling=vae_tiling,
+        pixel_head_name=pixel_head_name,
     )
 
     if log:

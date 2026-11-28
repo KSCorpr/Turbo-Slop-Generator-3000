@@ -23,11 +23,19 @@ from ..engine import sdcpp
 from . import widgets
 
 
-def _status_text(diff_key: str, enc_key: str, vae_key: str) -> str:
-    if catalog.ready(diff_key, enc_key, vae_key):
-        return "✅ **Selected H3 Video weights are installed and ready.**"
+def _status_text(
+    diff_key: str,
+    enc_key: str,
+    vae_key: str,
+    hires_upscaler_key: str = catalog.DEFAULT_HIRES_UPSCALER,
+) -> str:
     files = catalog.resolve_files(diff_key, enc_key, vae_key)
     missing = [k for k, v in files.items() if v is None]
+    if hires_upscaler_key != catalog.DEFAULT_HIRES_UPSCALER:
+        if catalog.resolve_hires_upscaler(hires_upscaler_key) is None:
+            missing.append("hires_upscaler")
+    if catalog.ready(diff_key, enc_key, vae_key) and "hires_upscaler" not in missing:
+        return "✅ **Selected H3 Video weights are installed and ready.**"
     return (
         f"⚠️ **Missing components ({', '.join(missing)})** — click "
         "**Install / download selected H3 Video pack** to fetch them (shared H3 Image encoders are reused automatically)."
@@ -197,6 +205,11 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                         label="Temporal VAE tiling",
                         scale=1,
                     )
+                    int8_gguf_gemm = gr.Checkbox(
+                        value=True,
+                        label="INT8 DiT GEMM (GGUF speedup · build 1152+)",
+                        scale=1,
+                    )
 
                 with gr.Group():
                     gr.Markdown(
@@ -227,6 +240,13 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                     hires_enable = gr.Checkbox(
                         value=False,
                         label="2-stage latent hires refine (T2VA / Ref2VA only)",
+                        scale=2,
+                    )
+                    hires_upscaler = gr.Dropdown(
+                        list(catalog.HIRES_UPSCALER_CHOICES),
+                        value=catalog.DEFAULT_HIRES_UPSCALER,
+                        label="Hires latent upscaler",
+                        elem_id="h3v-hires-upscaler",
                         scale=2,
                     )
                     hires_target = gr.Dropdown(
@@ -266,13 +286,13 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                     elem_classes="log-box",
                 )
 
-        def _refresh_ready(diff_k, enc_k, vae_k):
-            return _status_text(diff_k, enc_k, vae_k)
+        def _refresh_ready(diff_k, enc_k, vae_k, up_k):
+            return _status_text(diff_k, enc_k, vae_k, up_k)
 
-        for dd in (diffusion, encoder, vae):
+        for dd in (diffusion, encoder, vae, hires_upscaler):
             dd.change(
                 _refresh_ready,
-                inputs=[diffusion, encoder, vae],
+                inputs=[diffusion, encoder, vae, hires_upscaler],
                 outputs=[ready_md],
                 queue=False,
             )
@@ -286,15 +306,17 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
             _reuse, inputs=[last_seed_state], outputs=[seed, status], queue=False
         )
 
-        def install_h3_video(diff_k, enc_k, vae_k):
+        def install_h3_video(diff_k, enc_k, vae_k, up_k):
             for state, _, text in _stream_runner(
-                lambda report: catalog.download_pack(diff_k, enc_k, vae_k, log=report)
+                lambda report: catalog.download_pack(
+                    diff_k, enc_k, vae_k, hires_upscaler_key=up_k, log=report
+                )
             ):
-                yield state, text, _status_text(diff_k, enc_k, vae_k)
+                yield state, text, _status_text(diff_k, enc_k, vae_k, up_k)
 
         install_btn.click(
             install_h3_video,
-            inputs=[diffusion, encoder, vae],
+            inputs=[diffusion, encoder, vae, hires_upscaler],
             outputs=[status, log, ready_md],
             **widgets.GPU_QUEUE,
         )
@@ -310,10 +332,12 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
             chunk_v,
             seed_v,
             temp_tile,
+            int8_gemm,
             first_im,
             last_im,
             ref_im,
             hires_on,
+            hires_up_k,
             hires_str,
             hires_st,
         ):
@@ -354,6 +378,8 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                         hires_width=int(hw_s),
                         hires_height=int(hh_s),
                         hires_steps=int(hires_st),
+                        hires_upscaler=hires_up_k,
+                        int8_gguf_gemm=bool(int8_gemm),
                         log=report,
                     )
 
@@ -383,10 +409,12 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                 attn_budget,
                 seed,
                 temporal_tiling,
+                int8_gguf_gemm,
                 init_img,
                 end_img,
                 ref_img,
                 hires_enable,
+                hires_upscaler,
                 hires_target,
                 hires_steps,
             ],

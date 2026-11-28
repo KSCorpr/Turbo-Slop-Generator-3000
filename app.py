@@ -233,6 +233,8 @@ from atelier.ui.widgets import ImageHandoff
 from atelier.ui.toolkit_tab import build_toolkit_tab
 from atelier.ui.media_tabs import build_seedvr2_tab, build_splat_tab
 from atelier.ui.kandinsky_sr_tab import build_kandinsky_sr_tab
+from atelier.ui.vsr2_tab import build_vsr2_tab
+from atelier.ui.vintage_restore_tab import build_vintage_restore_tab
 from atelier.ui.vosr_tab import build_vosr_tab
 from atelier.ui.image_splats_tab import build_image_splats_tab
 
@@ -332,8 +334,6 @@ def build_app() -> gr.Blocks:
                         ("moss-image-sft", "MOSS-Image SFT"),
                         ("moss-image-kromoss", "Kromoss"),
                         ("moss-image-juggernaut-turbo", "Juggernaut Moss Turbo"),
-                        ("fibo2-dev", "Fibo 2.0 Dev"),
-                        ("fibo2-edit-turbo", "Fibo 2.0 Edit Turbo"),
                         ("krea2-turbo", "Krea 2 Turbo"),
                         ("krea2-realism", "Krea 2 Realism"),
                     ):
@@ -351,6 +351,7 @@ def build_app() -> gr.Blocks:
                                       tabs=tabs, parent_tabs=tool_tabs,
                                       prompt_boxes=prompt_boxes,
                                       generation_tabs=generation_tabs)
+                    build_vintage_restore_tab()
                     build_outpaint_tab(pending_outpaint=pending_outpaint,
                                        tabs=tabs, parent_tabs=tool_tabs)
                     build_png_style_tab()
@@ -361,6 +362,7 @@ def build_app() -> gr.Blocks:
                     build_splat_tab()
                     build_vosr_tab()
                     build_kandinsky_sr_tab()
+                    build_vsr2_tab()
                     build_steppe_tab()
                     build_seedvr2_tab()
 

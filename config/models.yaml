@@ -339,8 +339,10 @@ base_models:
     sources:
       diffusion:
         repo: lodestones/Kromoss
-        match: "diffusion_models/kromoss_int8_convrot.safetensors"
+        match: "diffusion_models/kromoss_int8_convrot_OPD-priming.safetensors"
         selectable:
+          - "diffusion_models/kromoss_int8_convrot_OPD-priming.safetensors"
+          - "diffusion_models/kromoss_bf16_OPD-priming.safetensors"
           - "diffusion_models/kromoss_int8_convrot.safetensors"
           - "diffusion_models/kromoss_bf16.safetensors"
       text_encoder:
@@ -603,6 +605,7 @@ base_models:
       supports_negative: false
       supports_adetailer: false
       requires_reference: true
+      restoration_only: true
       edit: full
       max_references: 10
     presets:
@@ -696,6 +699,7 @@ base_models:
       # Aligné sur docs/krea2.md : euler + scheduler = défaut moteur, cfg 1.0.
       # La doc ne fixe pas de pas ; on garde le 8 pas « officiel » du Turbo distillé.
       - {name: "⚡ Officiel (8 pas)",   sampler: euler, scheduler: auto, steps: 8,  cfg_scale: 1.0}
+      - {name: "Realism V2 LoRA (8 steps)", sampler: euler, scheduler: auto, steps: 8, cfg_scale: 1.0, krea_realism_v2: true}
       - {name: "Très rapide (4 pas)",  sampler: euler, scheduler: auto, steps: 4,  cfg_scale: 1.0}
       - {name: "4 steps + distillation LoRA", sampler: euler, scheduler: auto, steps: 4, cfg_scale: 1.0, krea_distill: true}
       - {name: "Qualité (12 pas)",     sampler: euler, scheduler: auto, steps: 12, cfg_scale: 1.0}
@@ -729,12 +733,10 @@ base_models:
     tags: [realism, photography, safetensors]
     description: >
       RudySen's Krea2 Realism V1 checkpoint. INT8 ConvRot (~13.32 GB) by
-      default; original FP8 (~13.14 GB) is selectable. Reuses Krea 2's
-      Qwen3-VL-4B encoder and Wan 2.1 VAE. Recommended: Euler + Simple,
-      6 steps, CFG 1, around 2 MP (1152 x 1792).
-      These weights exceed 12 GB VRAM: automatic placement uses system RAM;
-      more memory and transfers are needed at 2 MP. W4A8 is not supported
-      by sd.cpp and is excluded. Use an up-to-date official sd.cpp build.
+      default; FP8 (~13.14 GB) and W4A8 (~7.93 GB, requires sd.cpp build 1139+
+      with W4A8 INT8 GEMM) are selectable. Reuses Krea 2's Qwen3-VL-4B encoder
+      and Wan 2.1 VAE. Recommended: Euler + Simple, 6 steps, CFG 1, around
+      2 MP (1152 x 1792).
     sources:
       diffusion:
         repo: RudySen/Krea2-Realism-Checkpoint
@@ -742,6 +744,7 @@ base_models:
         selectable:
           - "Krea2Realism_V1_INT8_ConvRot.safetensors"
           - "Krea2Realism_V1.safetensors"
+          - "Krea2Realism_V1_W4A8.safetensors"
       text_encoder:
         repo: Qwen/Qwen3-VL-4B-Instruct-GGUF
         match: "Qwen3VL-4B-Instruct-{enc_quant}.gguf"

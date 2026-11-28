@@ -148,6 +148,7 @@ class GenRequest:
     model_args: list[str] = field(default_factory=list)
     disable_prefetch: bool = False
     flash_attn_mode: str = ""          # "on" | "off" | "auto" (prefers --flash-attn over deprecated --diffusion-fa)
+    linear_type: str = ""              # e.g. "dit=i8" for runtime INT8 GEMM on quantized GGUF weights
 
 
 # --------------------------------------------------------------------------- #
@@ -260,6 +261,8 @@ def memory_args(sd_cli: Path | None, req: "GenRequest") -> list[str]:
     # résidant en RAM, d'où ils sont chargés couche par couche vers le GPU.
     if req.stream_layers and stream_layers_possible(sd_cli, flags, params):
         args.append("--stream-layers")
+    if req.linear_type and "--linear-type" in known:
+        args += ["--linear-type", req.linear_type]
     if req.sage_attn:
         from .. import sage_attention
         if sage_attention.availability(sd_cli, req.gpu_index)[0]:
@@ -377,6 +380,28 @@ HIRES_BUILTIN = ("Lanczos", "Nearest")
 def hires_supported(sd_cli: Path | None) -> bool:
     """Ce binaire connaît-il la passe HD native (`--hires`) ?"""
     return "--hires" in supported_options(sd_cli)
+
+
+_KQUANT_RE = re.compile(r"[-._]q[2-8]_k", re.IGNORECASE)
+
+
+def gguf_supports_linear_i8(
+    path: Path | None,
+    sd_cli: Path | None,
+    build: int | None = None,
+) -> bool:
+    """Return True when a GGUF diffusion checkpoint can use `--linear-type dit=i8`.
+
+    PR #2454 (master-1152) extended `--linear-type i8` from legacy Q4_0/Q5_0/Q8_0
+    weights to K-quant weights (`Q2_K`..`Q8_K`).
+    """
+    if not path or Path(path).suffix.lower() != ".gguf":
+        return False
+    if "--linear-type" not in supported_options(sd_cli):
+        return False
+    if _KQUANT_RE.search(Path(path).name) and build is not None and build < 1152:
+        return False
+    return True
 
 
 # --------------------------------------------------------------------------- #
@@ -592,6 +617,7 @@ class VideoRequest:
     split_mode: str = ""
     max_vram: str = ""
     stream_layers: bool = False
+    linear_type: str = ""
 
 
 def build_vid_gen_cmd(sd_cli: Path, req: VideoRequest, output: Path) -> list[str]:
@@ -672,6 +698,7 @@ def build_vid_gen_cmd(sd_cli: Path, req: VideoRequest, output: Path) -> list[str
         max_vram=req.max_vram,
         stream_layers=req.stream_layers,
         sage_attn=req.sage_attn,
+        linear_type=req.linear_type,
     )
     cmd += memory_args(sd_cli, mem_req)
     cmd += ["-o", str(output), "-v"]

@@ -65,6 +65,16 @@ DIFFUSION_VARIANTS: dict[str, WeightEntry] = {
         hyperflow=True,
         min_build=1088,
     ),
+    "hyperflow-ref2va-q5": WeightEntry(
+        key="hyperflow-ref2va-q5",
+        label="HyperFlow H3 Flash Ref2VA · Q5_K_M (10.5 GB · reference image → video)",
+        repo="VideoRebirthAI/hyperflow-h3-flash",
+        filename="ref2va_gguf/minimax_h3_ref2va_hyperflow_flash_14b-Q5_K_M.gguf",
+        size_gb=10.45,
+        kind="ref2va",
+        hyperflow=True,
+        min_build=1088,
+    ),
     "hyperflow-ref2va-int8": WeightEntry(
         key="hyperflow-ref2va-int8",
         label="HyperFlow H3 Flash Ref2VA · INT8 ConvRot (16.4 GB · reference image → video)",
@@ -74,6 +84,26 @@ DIFFUSION_VARIANTS: dict[str, WeightEntry] = {
         kind="ref2va",
         hyperflow=True,
         min_build=1088,
+    ),
+    "h3-fl2va-w4a8": WeightEntry(
+        key="h3-fl2va-w4a8",
+        label="MiniMax H3 Base FL2VA · Pruned W4A8 Mixed (12.5 GB · 20-30 steps · build 1139+)",
+        repo="Kijai/MiniMax-H3-experimental",
+        filename="minimax_h3_fl2va_pruned_w4a8_mixed.safetensors",
+        size_gb=12.54,
+        kind="fl2va",
+        hyperflow=False,
+        min_build=1139,
+    ),
+    "h3-ref2va-w4a8": WeightEntry(
+        key="h3-ref2va-w4a8",
+        label="MiniMax H3 Base Ref2VA · Pruned W4A8 Mixed (11.8 GB · 20-30 steps · build 1139+)",
+        repo="Kijai/MiniMax-H3-experimental",
+        filename="minimax_h3_ref2va_pruned_w4a8_mixed.safetensors",
+        size_gb=11.77,
+        kind="ref2va",
+        hyperflow=False,
+        min_build=1139,
     ),
     "h3-fl2va-q4": WeightEntry(
         key="h3-fl2va-q4",
@@ -141,6 +171,14 @@ VIDEO_VAE_VARIANTS: dict[str, WeightEntry] = {
         size_gb=3.60,
         min_build=1088,
     ),
+    "lightvae-int8": WeightEntry(
+        key="lightvae-int8",
+        label="LightVAE INT8 ConvRot (1.04 GB · lightest compressed VAE)",
+        repo="Kijai/MiniMax-H3-experimental",
+        filename="minimax_h3_lightvae_lite_vae_int8_convrot.safetensors",
+        size_gb=1.04,
+        min_build=1088,
+    ),
     "video-int8": WeightEntry(
         key="video-int8",
         label="Original H3 Video VAE INT8 ConvRot (2.81 GB)",
@@ -168,9 +206,27 @@ AUDIO_VAE = WeightEntry(
     min_build=1088,
 )
 
+HIRES_UPSCALER_VARIANTS: dict[str, WeightEntry | None] = {
+    "latent-bicubic": None,
+    "h3-3d-fp16": WeightEntry(
+        key="h3-3d-fp16",
+        label="H3 Learned Latent Upscaler 3D · FP16 (0.69 GB · sharpest 2-stage video)",
+        repo="LBH-123-AI/Minimax_h3_latent_Upscaler",
+        filename="minimax_h3_latent_upscaler_3d_conv_v1/minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors",
+        size_gb=0.69,
+        min_build=1100,
+    ),
+}
+
+HIRES_UPSCALER_CHOICES: tuple[tuple[str, str], ...] = (
+    ("Latent bicubic (built-in · 0 GB)", "latent-bicubic"),
+    ("H3 Learned Upscaler 3D · FP16 (0.69 GB · sharpest)", "h3-3d-fp16"),
+)
+
 DEFAULT_DIFFUSION = "hyperflow-fl2va-q4"
 DEFAULT_ENCODER = "p-h3-int8"
 DEFAULT_VAE = "sol-int8"
+DEFAULT_HIRES_UPSCALER = "latent-bicubic"
 
 
 def entry_path(entry: WeightEntry) -> Path:
@@ -205,6 +261,15 @@ def resolve_files(
     }
 
 
+def resolve_hires_upscaler(key: str = DEFAULT_HIRES_UPSCALER) -> Path | None:
+    if key not in HIRES_UPSCALER_VARIANTS:
+        raise ValueError(f"Unknown MiniMax H3 hires upscaler: {key}")
+    entry = HIRES_UPSCALER_VARIANTS[key]
+    if entry is None:
+        return None
+    return entry_path(entry) if is_installed(entry) else None
+
+
 def first_installed_encoder() -> str:
     """Prefer an already-installed shared H3 encoder (e.g. from H3 Image)."""
     for key in (DEFAULT_ENCODER, "p-h3-w4a8", "qwen3vl-32b-q4"):
@@ -214,7 +279,7 @@ def first_installed_encoder() -> str:
 
 
 def first_installed_vae() -> str:
-    for key in (DEFAULT_VAE, "sol-fp16", "video-int8", "video-fp16"):
+    for key in (DEFAULT_VAE, "sol-fp16", "lightvae-int8", "video-int8", "video-fp16"):
         if is_installed(VIDEO_VAE_VARIANTS[key]):
             return key
     return DEFAULT_VAE
@@ -248,6 +313,8 @@ def download_pack(
     encoder_key: str | None = None,
     vae_key: str | None = None,
     log=print,
+    *,
+    hires_upscaler_key: str = DEFAULT_HIRES_UPSCALER,
 ) -> dict[str, Path]:
     """Download missing H3 Video components; reuses already-installed shared weights."""
     diff = DIFFUSION_VARIANTS.get(diffusion_key)
@@ -259,14 +326,21 @@ def download_pack(
     vae = VIDEO_VAE_VARIANTS.get(vae_k)
     if enc is None or vae is None:
         raise ValueError("Choose listed MiniMax H3 Video encoder and VAE weights.")
+    if hires_upscaler_key not in HIRES_UPSCALER_VARIANTS:
+        raise ValueError(f"Unknown MiniMax H3 hires upscaler: {hires_upscaler_key}")
 
-    out: dict[str, Path] = {}
-    for role, entry in (
+    items: list[tuple[str, WeightEntry]] = [
         ("diffusion", diff),
         ("encoder", enc),
         ("vae", vae),
         ("audio_vae", AUDIO_VAE),
-    ):
+    ]
+    upscaler_entry = HIRES_UPSCALER_VARIANTS[hires_upscaler_key]
+    if upscaler_entry is not None:
+        items.append(("hires_upscaler", upscaler_entry))
+
+    out: dict[str, Path] = {}
+    for role, entry in items:
         dest = entry_path(entry)
         if is_installed(entry):
             log(f"MiniMax H3 Video ({role}): already installed — {dest.name}")

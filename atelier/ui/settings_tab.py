@@ -327,7 +327,7 @@ def build_settings_tab():
                     )
                 else:
                     yield (
-                        "**Installing ComfyUI backend…** (downloading ComfyUI, ComfyUI-GGUF & PyTorch)",
+                        "**Installing ComfyUI backend…** (downloading ComfyUI, ComfyUI-GGUF, Krea2-PixelHead & PyTorch)",
                         gr.update(value=text, visible=True),
                         gr.update(),
                     )
@@ -579,11 +579,28 @@ def build_settings_tab():
                     label="Layer streaming from RAM",
                     info=t("Requires the model to be kept in RAM. Without "
                            "that, the engine ignores the option."))
+            comfy_pixel_head = gr.Checkbox(
+                value=bool(prefs.get("comfyui_krea_pixel_head", True)),
+                label="ComfyUI · Krea-2 PixelHead Zero-VAE decode (~25× faster)",
+                elem_id="comfyui-pixelhead",
+            )
 
             # Confirmation LOCALE : la ligne d'état du haut est hors de l'écran
             # quand on coche quelque chose ici. Un réglage qui s'applique sans
             # rien dire de visible, c'est un réglage dont on doute.
             expert_status = gr.Markdown("", elem_classes="feedback", visible=False)
+            comfy_pixel_head.input(
+                lambda enabled: (
+                    _save(comfyui_krea_pixel_head=bool(enabled)),
+                    _said(_OK + (
+                        "Krea-2 PixelHead Zero-VAE decode enabled for ComfyUI."
+                        if enabled else "Krea-2 PixelHead Zero-VAE decode disabled."
+                    )),
+                )[1],
+                inputs=comfy_pixel_head,
+                outputs=expert_status,
+                queue=False,
+            )
 
 
         # ------------------------------------------------------------------ #

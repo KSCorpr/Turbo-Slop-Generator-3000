@@ -134,7 +134,7 @@ PRESETS = [
 
 def _models() -> list:
     return [m for m in registry.load_base_models(settings.load_prefs())
-            if m.defaults.get("supports_img2img", True)]
+            if m.defaults.get("supports_img2img", True) and not m.defaults.get("restoration_only")]
 
 
 def _is_edit(m) -> bool:

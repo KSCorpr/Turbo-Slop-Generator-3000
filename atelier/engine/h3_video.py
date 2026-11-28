@@ -151,6 +151,8 @@ def generate_video(
     hires_height: int = 672,
     hires_steps: int = 4,
     hires_denoise: float = 0.4,
+    hires_upscaler: str = catalog.DEFAULT_HIRES_UPSCALER,
+    int8_gguf_gemm: bool = True,
     log: Callable[[str], None] | None = None,
 ) -> tuple[Path, int]:
     """Generate a MiniMax H3 MP4 video (with stereo audio) via `sd-cli --mode vid_gen`."""
@@ -169,8 +171,14 @@ def generate_video(
     vae_entry = catalog.VIDEO_VAE_VARIANTS.get(vae_key)
     if diff_entry is None or enc_entry is None or vae_entry is None:
         raise ValueError("Choose listed MiniMax H3 Video weights.")
+    if hires_upscaler not in catalog.HIRES_UPSCALER_VARIANTS:
+        raise ValueError(f"Unknown MiniMax H3 hires upscaler: {hires_upscaler}")
 
-    _check_engine(sd_cli, [diff_entry, enc_entry, vae_entry, catalog.AUDIO_VAE])
+    upscaler_entry = catalog.HIRES_UPSCALER_VARIANTS[hires_upscaler]
+    needed_entries = [diff_entry, enc_entry, vae_entry, catalog.AUDIO_VAE]
+    if hires_enable and not (init_image or end_image) and upscaler_entry is not None:
+        needed_entries.append(upscaler_entry)
+    _check_engine(sd_cli, needed_entries)
 
     files = catalog.resolve_files(diffusion_key, encoder_key, vae_key)
     missing = [role for role, path in files.items() if path is None]
@@ -217,16 +225,46 @@ def generate_video(
         else:
             hw = align_dimension(max(w, int(hires_width)))
             hh = align_dimension(max(h, int(hires_height)))
-            hires_params = sdcpp.HiresParams(
-                upscaler="Latent (bicubic)",
-                denoise=float(hires_denoise),
-                steps=max(1, int(hires_steps)),
-                target_width=hw,
-                target_height=hh,
-            )
+            if upscaler_entry is not None:
+                upscaler_path = catalog.resolve_hires_upscaler(hires_upscaler)
+                if upscaler_path is None:
+                    raise sdcpp.EngineError(
+                        f"Missing {upscaler_entry.label}. Click 'Install / download selected H3 Video pack' first."
+                    )
+                if "--hires-upscalers-dir" not in sdcpp.supported_options(sd_cli):
+                    raise sdcpp.EngineError(
+                        "Learned H3 latent upscaler requires a newer sd.cpp engine with --hires-upscalers-dir. Run update.bat."
+                    )
+                hires_params = sdcpp.HiresParams(
+                    upscaler=upscaler_path.stem,
+                    upscalers_dir=upscaler_path.parent,
+                    denoise=float(hires_denoise),
+                    steps=max(1, int(hires_steps)),
+                    target_width=hw,
+                    target_height=hh,
+                )
+            else:
+                hires_params = sdcpp.HiresParams(
+                    upscaler="Latent (bicubic)",
+                    denoise=float(hires_denoise),
+                    steps=max(1, int(hires_steps)),
+                    target_width=hw,
+                    target_height=hh,
+                )
 
     prefs = settings.load_prefs()
     plan = memory_plan(sd_cli, prefs, attn_chunk_budget=attn_chunk_budget)
+
+    linear_type = ""
+    if int8_gguf_gemm:
+        gpus = hardware.detect_gpus()
+        sel_gpu = next((g for g in gpus if g.index == plan["gpu_index"]), None)
+        if sel_gpu is None:
+            sel_gpu = hardware.auto_profile().gpu
+        if (sel_gpu is None or sel_gpu.tensor_cores) and sdcpp.gguf_supports_linear_i8(
+            files["diffusion"], sd_cli, gen_engine._engine_build_number()
+        ):
+            linear_type = "dit=i8"
 
     req = sdcpp.VideoRequest(
         diffusion_model=files["diffusion"],
@@ -257,6 +295,7 @@ def generate_video(
         auto_fit=plan["auto_fit"],
         max_vram=plan["max_vram"],
         stream_layers=plan["stream_layers"],
+        linear_type=linear_type,
     )
 
     settings.ensure_dirs()
@@ -265,10 +304,12 @@ def generate_video(
 
     if log:
         log(f"MiniMax H3 Video: {diff_entry.label}")
-        log(f"GPU: {plan['gpu_name']} ({plan['vram_gb']:.0f} GB) · {plan['placement']}")
+        extra_opt = " · INT8 DiT GEMM (dit=i8)" if linear_type else ""
+        log(f"GPU: {plan['gpu_name']} ({plan['vram_gb']:.0f} GB) · {plan['placement']}{extra_opt}")
         log(f"Canvas: {w}×{h} · {frames} frames @ {FPS} fps (~{frames / FPS:.1f} s) · Seed: {s}")
         if hires_params:
-            log(f"2-stage latent hires: {w}×{h} → {hires_params.target_width}×{hires_params.target_height} ({hires_params.steps} steps)")
+            up_label = upscaler_entry.label if upscaler_entry else "Latent (bicubic)"
+            log(f"2-stage latent hires ({up_label}): {w}×{h} → {hires_params.target_width}×{hires_params.target_height} ({hires_params.steps} steps)")
 
     sdcpp.run(
         cmd,

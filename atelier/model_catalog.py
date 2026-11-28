@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import sys
 
-from . import addons, downloader, krea_distill, kromoss, model_store, registry, settings, transfers, moss_dmd, taesd
+from . import addons, downloader, krea_distill, krea_realism_v2, kromoss, model_store, registry, settings, transfers, moss_dmd, taesd
 from .engine import tools
 from .engine.local_jobs import LocalJob
 
@@ -23,11 +23,18 @@ class Package:
 
 
 def packages(prefs=None):
-    images = [Package("image:"+m.id, m.name, "Image generation", m.description)
-              for m in registry.load_base_models(prefs or settings.load_prefs())]
+    images = [
+        Package(
+            "image:" + m.id,
+            f"Vintage restore · {m.name}" if m.defaults.get("restoration_only") else m.name,
+            "Toolkit" if m.defaults.get("restoration_only") else "Image generation",
+            m.description,
+        )
+        for m in registry.load_base_models(prefs or settings.load_prefs())
+    ]
     toolkit = [
-        ("depth", "Depth Anything V2 Small", "Depth and normals; one shared installation for all depth tools."),
-        ("bg", "RMBG 1.4", "Background removal. Includes the upstream Python model code."),
+        ("depth", "Depth Anything 3 · Small", "Depth and normals (DA3-SMALL, ~137 MB); one shared installation for all depth tools."),
+        ("bg", "BiRefNet · foreground cutout", "High-precision background removal (~444 MB, MIT license). Self-contained HF model code."),
         ("describe", "Image description · Qwen2.5-VL 3B", "Vision-language model for Image → prompt (~7.5 GB)."),
         ("sam", "SAM 1 base · legacy", "Legacy click segmentation and masks (~375 MB). SAM 2.1 is also available."),
         ("upscalers", "ESRGAN upscalers · GGUF", "Shared ESRGAN weights for the image engine; no extra image-generation model."),
@@ -46,7 +53,10 @@ def packages(prefs=None):
                            Package("krea:distill", "Krea 2 Turbo · 4-step distillation LoRA", "Image generation",
                                    "Optional 438 MB adapter by lvladikov (checkpoint 133000). Reuses Krea 2 Turbo weights. "
                                    "After installation, select 4 steps + distillation LoRA in Images → Krea 2 Turbo. "
-                                   "Krea 2 Community License.")] + [Package("tool:"+key,name,"Toolkit",note) for key,name,note in toolkit] + [
+                                   "Krea 2 Community License."),
+                           Package("krea:realism-v2", "Krea 2 Turbo · Realism V2 LoRA", "Image generation",
+                                   "Optional 1.56 GB realism LoRA by RudySen (Krea2-realism-V2). Reuses Krea 2 Turbo weights. "
+                                   "After installation, select Realism V2 LoRA (8 steps) in Images → Krea 2 Turbo.")] + [Package("tool:"+key,name,"Toolkit",note) for key,name,note in toolkit] + [
         Package("addon:sam2","SAM 2.1 small","Toolkit","Click-to-cutout segmentation (~184 MB checkpoint)."),
         Package("addon:vosr", "VOSR 2.0 · image restoration", "Toolkit",
                 "One-step ×1 / ×2 / ×4 restoration. Isolated CUDA 12.6 runtime; "
@@ -61,6 +71,10 @@ def packages(prefs=None):
                 "Prompt-free 5B one-step diffusion upscaler (×2 / ×4) by Kandinsky Lab (MIT + Apache-2.0 FLUX.1 VAE). "
                 "1024 px Hanning-blended tiles with calibrated creativity 0–8 and automatic sequential offload "
                 "for 11–12 GB GPUs. Isolated Diffusers 0.41+ runtime + 10.42 GB of pinned weights."),
+        Package("addon:vsr2", "Kandinsky 6.0 VSR 2.0 · video & image upscaler", "Video & 3D",
+                "Distilled 2-step rectified-flow super-resolution (×2 / ×2.25 / ×4) via Diffusers >= 0.42 "
+                "Kandinsky6SRPipeline. Preserves audio and supports sequential offload for 11–12 GB GPUs "
+                "(~17.45 GB of pinned weights)."),
         Package("addon:comfyui-backend", "ComfyUI backend · local inference server", "Toolkit",
                 "Managed isolated ComfyUI + ComfyUI-GGUF runtime for Settings → Generation backend. "
                 "Keeps models cached in RAM/VRAM between runs and shares Turbo-Slop's models/ folder."),
@@ -124,6 +138,8 @@ def ready(key, variant=None):
         return kromoss.ready()
     if key == "krea:distill":
         return krea_distill.ready()
+    if key == "krea:realism-v2":
+        return krea_realism_v2.ready()
     if key.startswith("taesd:"):
         return taesd.ready(taesd.SPECS[key[6:]])
     if key.startswith("tool:"):
@@ -144,6 +160,9 @@ def ready(key, variant=None):
     if key == "addon:kandinsky-sr":
         from . import kandinsky_sr
         return kandinsky_sr.ready()
+    if key == "addon:vsr2":
+        from . import vsr2
+        return vsr2.ready()
     if key == "addon:comfyui-backend":
         from .engine import comfy_backend
         return comfy_backend.is_managed_installed()
@@ -203,6 +222,8 @@ def install(key, variant=None, log=print):
             kromoss.install(log)
         elif key == "krea:distill":
             krea_distill.install(log)
+        elif key == "krea:realism-v2":
+            krea_realism_v2.install(log)
         elif key.startswith("taesd:"):
             taesd.install(key[6:], log)
         elif key == "video:minimax-h3":

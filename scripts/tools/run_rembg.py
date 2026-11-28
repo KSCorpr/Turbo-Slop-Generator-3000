@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runner de suppression d'arrière-plan (RMBG-1.4 via transformers).
+"""Runner de suppression d'arrière-plan (BiRefNet via transformers).
 
 Charge le modèle local (--model-dir, trust_remote_code) et produit un PNG RGBA
 avec arrière-plan transparent. Lancé en sous-process pour ne pas verrouiller les
@@ -37,7 +37,7 @@ def main():
         sys.exit("transformers is missing. Reinstall the tool from the Toolkit.")
 
     device = pick_device(torch)
-    print(f"[rembg] loading the model on {label(device)}…", flush=True)
+    print(f"[rembg] loading BiRefNet on {label(device)}…", flush=True)
     model = AutoModelForImageSegmentation.from_pretrained(
         args.model_dir, trust_remote_code=True)
     model.to(device).eval()
@@ -46,20 +46,24 @@ def main():
     orig_w, orig_h = img.size
     print(f"[rembg] segmentation ({orig_w}x{orig_h})…", flush=True)
 
-    # Pré-traitement RMBG-1.4 : 1024x1024, normalisation [0.5]/[1.0].
+    # BiRefNet standard preprocessing: 1024x1024, ImageNet mean/std normalization.
     im = img.resize((1024, 1024), Image.BILINEAR)
     arr = np.asarray(im, dtype="float32") / 255.0
     t = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0)
-    t = (t - 0.5) / 1.0
-    t = t.to(device)
+    mean = torch.tensor([0.485, 0.456, 0.406], dtype=torch.float32).view(1, 3, 1, 1)
+    std = torch.tensor([0.229, 0.224, 0.225], dtype=torch.float32).view(1, 3, 1, 1)
+    t = ((t - mean) / std).to(device)
 
     with torch.no_grad():
         res = model(t)
-    # RMBG-1.4 renvoie une liste de sorties ; la plus fine est res[0][0].
-    pred = res[0][0] if isinstance(res, (list, tuple)) else res
-    pred = pred.squeeze().detach().cpu().float()
-    pred = (pred - pred.min()) / (pred.max() - pred.min() + 1e-8)
-    mask = Image.fromarray((pred.numpy() * 255).round().astype("uint8"), "L")
+    pred = res[-1] if isinstance(res, (list, tuple)) else res
+    pred = pred.sigmoid().squeeze().detach().cpu().float()
+    lo, hi = float(pred.min()), float(pred.max())
+    if hi - lo > 1e-8:
+        pred = ((pred - lo) / (hi - lo)).clamp(0.0, 1.0)
+    else:
+        pred = pred.clamp(0.0, 1.0)
+    mask = Image.fromarray((pred.numpy() * 255.0).round().astype("uint8"), "L")
     mask = mask.resize((orig_w, orig_h), Image.BILINEAR)
 
     cutout = img.convert("RGBA")

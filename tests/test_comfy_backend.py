@@ -472,6 +472,74 @@ class ComfyBackendTests(unittest.TestCase):
         self.assertIn("0xC0000005", str(ctx.exception))
         self.assertIn("Segmentation fault", str(ctx.exception))
 
+    def test_krea2_pixelhead_workflow_replaces_vae_decode(self):
+        model, files = self._install_model("krea2-turbo")
+        settings.save_prefs({
+            "generation_backend": "comfyui",
+            "comfyui_url": "http://127.0.0.1:8188",
+            "comfyui_krea_pixel_head": True,
+        })
+        head_file = settings.model_repo_dir(addons.KREA2_PIXELHEAD_REPO) / "pixel_heads" / addons.KREA2_PIXELHEAD_FILE
+        head_file.parent.mkdir(parents=True, exist_ok=True)
+        head_file.write_bytes(b"pixelhead")
+
+        posted: list[dict] = []
+
+        def fake_get(url, **kwargs):
+            if url.endswith("/system_stats"):
+                return _FakeResponse(json_data={"system": {"comfyui_version": "0.3.99"}, "devices": []})
+            if url.endswith("/object_info/UnetLoaderGGUF"):
+                return _FakeResponse(json_data={"UnetLoaderGGUF": {"input": {"required": {"unet_name": [[files["diffusion"].name]]}}}})
+            if url.endswith("/object_info/UNETLoader"):
+                return _FakeResponse(json_data={"UNETLoader": {"input": {"required": {"unet_name": [[files["diffusion"].name]]}}}})
+            if url.endswith("/object_info/CLIPLoaderGGUF"):
+                return _FakeResponse(json_data={"CLIPLoaderGGUF": {"input": {"required": {"clip_name": [[files["text_encoder"].name]]}}}})
+            if url.endswith("/object_info/CLIPLoader"):
+                return _FakeResponse(json_data={"CLIPLoader": {"input": {"required": {"clip_name": [[files["text_encoder"].name]]}}}})
+            if url.endswith("/object_info/VAELoader"):
+                return _FakeResponse(json_data={"VAELoader": {"input": {"required": {"vae_name": [[files["vae"].name]]}}}})
+            if url.endswith("/object_info/Krea2PixelHeadLoader"):
+                return _FakeResponse(json_data={"Krea2PixelHeadLoader": {"input": {"required": {"head_name": [[addons.KREA2_PIXELHEAD_FILE]]}}}})
+            if url.endswith("/object_info/Krea2PixelHeadTap"):
+                return _FakeResponse(json_data={"Krea2PixelHeadTap": {"input": {"required": {}}}})
+            if url.endswith("/object_info/Krea2PixelDecode"):
+                return _FakeResponse(json_data={"Krea2PixelDecode": {"input": {"required": {}}}})
+            if url.endswith("/history/prompt-ph"):
+                return _FakeResponse(json_data={
+                    "prompt-ph": {
+                        "status": {"status_str": "success"},
+                        "outputs": {"99": {"images": [{"filename": "ph.png", "subfolder": "", "type": "output"}]}},
+                    }
+                })
+            if url.endswith("/view"):
+                return _FakeResponse(content=_png_bytes(512, 512))
+            raise AssertionError(f"Unexpected GET {url}")
+
+        def fake_post(url, json=None, **kwargs):
+            if url.endswith("/prompt"):
+                posted.append(json["prompt"])
+                return _FakeResponse(json_data={"prompt_id": "prompt-ph"})
+            raise AssertionError(f"Unexpected POST {url}")
+
+        with patch.object(comfy_backend.requests, "get", side_effect=fake_get), \
+             patch.object(comfy_backend.requests, "post", side_effect=fake_post):
+            out = comfy_backend.generate(
+                model=model, diffusion=files["diffusion"], vae=files["vae"],
+                text_encoder=files["text_encoder"], loras=[], prompt="cat", negative="",
+                width=1024, height=1024, steps=8, cfg_scale=1.0, sampler="euler", schedule="simple",
+                seed=7, batch_count=1, ref_images=[], init_image=None, strength=0.6,
+            )
+        self.assertEqual(len(out), 1)
+        graph = posted[0]
+        types = {node["class_type"] for node in graph.values()}
+        self.assertIn("Krea2PixelHeadLoader", types)
+        self.assertIn("Krea2PixelHeadTap", types)
+        self.assertIn("Krea2PixelDecode", types)
+        self.assertNotIn("VAEDecode", types)
+        self.assertNotIn("VAEDecodeTiled", types)
+        yml = yaml.safe_load(comfy_backend.extra_model_paths_file().read_text(encoding="utf-8"))
+        self.assertIn("pixel_heads", yml["turbo_slop_generator"])
+
 
 if __name__ == "__main__":
     unittest.main()

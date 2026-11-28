@@ -151,6 +151,55 @@ class MiniMaxH3VideoTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--hires-height") + 1], "672")
         self.assertTrue(out_path.with_suffix(".txt").is_file())
 
+    def test_learned_3d_upscaler_lightvae_and_linear_type_i8(self):
+        self.assertIn("hyperflow-ref2va-q5", h3_video.DIFFUSION_VARIANTS)
+        self.assertIn("h3-fl2va-w4a8", h3_video.DIFFUSION_VARIANTS)
+        self.assertIn("lightvae-int8", h3_video.VIDEO_VAE_VARIANTS)
+
+        up_entry = h3_video.HIRES_UPSCALER_VARIANTS["h3-3d-fp16"]
+        assert up_entry is not None
+        for entry in (
+            h3_video.DIFFUSION_VARIANTS["hyperflow-ref2va-q5"],
+            h3_video.ENCODER_VARIANTS["p-h3-int8"],
+            h3_video.VIDEO_VAE_VARIANTS["lightvae-int8"],
+            h3_video.AUDIO_VAE,
+            up_entry,
+        ):
+            p = h3_video.entry_path(entry)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"weights")
+
+        self.manifest.write_text('{"tag":"master-1154-3d0df00"}', encoding="utf-8")
+        flags = self.help_flags + " --hires-upscalers-dir --linear-type"
+        ref_img = self.root / "ref.png"
+        Image.new("RGB", (64, 64), (100, 120, 140)).save(ref_img)
+
+        def fake_run(cmd, **kwargs):
+            out = Path(cmd[cmd.index("-o") + 1])
+            out.write_bytes(b"fake-mp4")
+
+        with patch.object(sdcpp, "binary_help", return_value=flags):
+            with patch.object(sdcpp, "run", side_effect=fake_run) as run:
+                out_path, _ = h3v_engine.generate_video(
+                    prompt="Reference cat dancing",
+                    diffusion_key="hyperflow-ref2va-q5",
+                    encoder_key="p-h3-int8",
+                    vae_key="lightvae-int8",
+                    ref_images=[ref_img],
+                    steps=6,
+                    seed=123,
+                    hires_enable=True,
+                    hires_upscaler="h3-3d-fp16",
+                    hires_width=1216,
+                    hires_height=672,
+                    int8_gguf_gemm=True,
+                )
+        self.assertTrue(out_path.is_file())
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--hires-upscaler") + 1], h3_video.entry_path(up_entry).stem)
+        self.assertEqual(cmd[cmd.index("--hires-upscalers-dir") + 1], str(h3_video.entry_path(up_entry).parent))
+        self.assertEqual(cmd[cmd.index("--linear-type") + 1], "dit=i8")
+
 
 class SteppeWan21Tests(unittest.TestCase):
     def setUp(self):

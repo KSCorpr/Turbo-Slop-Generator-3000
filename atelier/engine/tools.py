@@ -60,7 +60,10 @@ def _model_present(model_dir: Path) -> bool:
 
 
 def depth_is_installed() -> bool:
-    return _model_present(DEPTH_MODEL_DIR)
+    return (
+        _model_present(DEPTH_MODEL_DIR)
+        and (TOOLS_DIR / "depth" / "source" / "src" / "depth_anything_3" / "__init__.py").is_file()
+    )
 
 
 def bg_is_installed() -> bool:

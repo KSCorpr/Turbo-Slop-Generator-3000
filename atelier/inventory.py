@@ -146,6 +146,13 @@ def items(prefs: dict | None = None) -> list[Item]:
     out.append(Item("kandinsky_sr_models", "Kandinsky ImageSR 2.0 weights (~10.42 GB)", "Models",
                     [addons.root("kandinsky-sr") / "models"],
                     note="5B baked Kandinsky 5 transformer + FLUX.1-schnell VAE (MIT + Apache-2.0)."))
+    out.append(Item("engine_vsr2", "Kandinsky VSR 2.0 runtime", "Engines",
+                    [addons.root("vsr2") / part for part in
+                     (".venv", "installed.json", "constraints.txt")],
+                    note="Reinstallable: Models or Tools & 3D → Kandinsky VSR 2.0."))
+    out.append(Item("vsr2_models", "Kandinsky 6.0 VSR 2.0 weights (~17.45 GB)", "Models",
+                    [addons.root("vsr2") / "models"],
+                    note="Latent upscaler + 2-step DiT + K-VAE for video & image upscaling."))
     out.append(Item("engine_comfyui_backend", "ComfyUI backend runtime (+ ComfyUI-GGUF)", "Engines",
                     [addons.root("comfyui-backend") / part for part in
                      (".venv", "source", "installed.json", "constraints.txt")],
@@ -208,10 +215,10 @@ def items(prefs: dict | None = None) -> list[Item]:
 
     # --- Add-ons du Toolkit (PyTorch) -------------------------------------
     out += [
-        Item("tool_depth", "Toolkit — Depth", "Toolkit add-ons",
-             [tools.DEPTH_MODEL_DIR], note="Reinstallable in one click."),
-        Item("tool_bg", "Toolkit — Background removal", "Toolkit add-ons",
-             [tools.BG_MODEL_DIR], note="Reinstallable in one click."),
+        Item("tool_depth", "Toolkit — Depth Anything 3 (DA3-SMALL)", "Toolkit add-ons",
+             [tools.TOOLS_DIR / "depth"], note="Reinstallable in one click."),
+        Item("tool_bg", "Toolkit — Background removal (BiRefNet)", "Toolkit add-ons",
+             [tools.BG_MODEL_DIR], note="Reinstallable in one click (MIT)."),
         Item("tool_sam", "Toolkit — SAM cut-out", "Toolkit add-ons",
              [tools.SAM_MODEL_DIR], note="Reinstallable in one click."),
         Item("tool_describe", "Toolkit — Image → prompt (~7.5 GB)",

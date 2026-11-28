@@ -226,11 +226,11 @@ def build_toolkit_tab(tab_id="toolkit", pending_toolkit=None, tabs=None,
             # ---------- Profondeur ----------
             with gr.Tab("🌐 Depth", id="depth"):
                 gr.Markdown(
-                    "*Depth Anything V2* — depth map (light = near, dark = "
+                    "*Depth Anything 3 (DA3-SMALL)* — depth map (light = near, dark = "
                     "far). Download the result to reuse it.")
                 _installer_block(
-                    "Depth Anything V2",
-                    "Uses PyTorch + transformers (~100 MB model). No command "
+                    "Depth Anything 3 · Small",
+                    "Uses PyTorch + Depth Anything 3 (~137 MB model). No command "
                     "to type.",
                     tools.install_depth_stream, tools.depth_is_installed())
 
@@ -265,12 +265,11 @@ def build_toolkit_tab(tab_id="toolkit", pending_toolkit=None, tabs=None,
             # ---------- Suppression d'arrière-plan ----------
             with gr.Tab("✂️ Background removal", id="bg"):
                 gr.Markdown(
-                    "*RMBG-1.4* — cuts out the subject and returns a "
-                    "**transparent PNG**.  \n⚠️ **Non-commercial** license "
-                    "(BRIA RMBG-1.4).")
+                    "*BiRefNet* — high-precision foreground cutout returning a "
+                    "**transparent PNG** (MIT license).")
                 _installer_block(
-                    "RMBG-1.4",
-                    "Uses PyTorch + transformers (~176 MB model). No command "
+                    "BiRefNet",
+                    "Uses PyTorch + transformers + timm (~444 MB model). No command "
                     "to type.",
                     tools.install_bg_stream, tools.bg_is_installed())
 

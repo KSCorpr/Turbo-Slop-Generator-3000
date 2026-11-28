@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from atelier import addons, settings, seedvr2_acceleration as acceleration
+from atelier import addons, settings, transfers, seedvr2_acceleration as acceleration
 
 
 def run(*args):
@@ -399,6 +399,16 @@ def install_comfyui_backend():
     gguf_dir = target / "source" / "custom_nodes" / "ComfyUI-GGUF"
     gguf_dir.parent.mkdir(parents=True, exist_ok=True)
     _install_source("city96/ComfyUI-GGUF", addons.COMFYUI_GGUF_COMMIT, gguf_dir)
+    pixel_dir = target / "source" / "custom_nodes" / "ComfyUI-Krea2-PixelHead"
+    _install_source("Wither033/ComfyUI-Krea2-PixelHead", addons.COMFYUI_PIXELHEAD_COMMIT, pixel_dir)
+    pixel_head_dir = settings.model_repo_dir(addons.KREA2_PIXELHEAD_REPO) / "pixel_heads"
+    pixel_head_dir.mkdir(parents=True, exist_ok=True)
+    transfers.hf_hub_download(
+        repo_id=addons.KREA2_PIXELHEAD_REPO,
+        filename=addons.KREA2_PIXELHEAD_FILE,
+        revision=addons.KREA2_PIXELHEAD_REVISION,
+        local_dir=str(pixel_head_dir),
+    )
     req_args = ["-c", constraints, *extra_idx] if constraints.read_text(encoding="utf-8").strip() else []
     pip(py, *req_args, "-r", target / "source" / "requirements.txt",
         "-r", gguf_dir / "requirements.txt")
@@ -409,15 +419,43 @@ def install_comfyui_backend():
     marker.write_text(json.dumps({
         "commit": addons.COMFYUI_BACKEND_COMMIT,
         "gguf_commit": addons.COMFYUI_GGUF_COMMIT,
+        "pixelhead_commit": addons.COMFYUI_PIXELHEAD_COMMIT,
     }), encoding="utf-8")
-    print("ComfyUI backend installed (+ ComfyUI-GGUF). "
+    print("ComfyUI backend installed (+ ComfyUI-GGUF + Krea2-PixelHead). "
           "Turbo-Slop-Generator will auto-start it when you generate with ComfyUI.", flush=True)
+
+
+def install_vsr2():
+    from atelier import vsr2
+    target = addons.root("vsr2")
+    target.mkdir(parents=True, exist_ok=True)
+    marker = target / "installed.json"
+    marker.unlink(missing_ok=True)
+    py = environment("vsr2")
+    # CUDA 12.6 keeps GTX 1080 (Pascal), RTX 2080 Ti (Turing) and RTX 3060 (Ampere) working.
+    constraints = target / "constraints.txt"
+    constraints.write_text("torch==2.7.1+cu126\ntorchvision==0.22.1+cu126\n", encoding="utf-8")
+    print("Downloading & installing PyTorch CUDA 12.6 (~2.7 GB, this may take a few minutes)...", flush=True)
+    pip(py, "torch==2.7.1+cu126", "torchvision==0.22.1+cu126",
+        "--index-url", "https://download.pytorch.org/whl/cu126")
+    pip(py, "-c", constraints, vsr2.DIFFUSERS_SPEC, "transformers>=4.49,<5",
+        "accelerate>=1.0,<2", "safetensors>=0.5,<0.8", "huggingface_hub>=0.26,<1",
+        "numpy>=1.26,<3", "Pillow>=10.2,<13", "av>=12,<16", "imageio>=2.34,<3", "imageio-ffmpeg>=0.5,<1")
+    wrapper = ROOT / "scripts/tools/run_vsr2.py"
+    # Verify GPU and Diffusers Kandinsky6SRPipeline before the 17.45 GB download.
+    run(py, wrapper, "--addon-root", target, "--probe")
+    vsr2.download_models()
+    marker.write_text(json.dumps({
+        "revision": vsr2.MODEL_REVISION,
+        "pipeline": "Kandinsky6SRPipeline",
+    }), encoding="utf-8")
+    print("Kandinsky 6.0 VSR 2.0 installed. Use Tools & 3D → Kandinsky VSR 2.0.", flush=True)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("tool", choices=[
-        "seedvr2", "seedvr2-convrot", "vosr", "steppe", "kandinsky-sr", "comfyui-backend", "splat",
+        "seedvr2", "seedvr2-convrot", "vosr", "steppe", "kandinsky-sr", "vsr2", "comfyui-backend", "splat",
     ])
     parser.add_argument("--precision", choices=["int8", "w4a8"], default="w4a8")
     parser.add_argument("--variant", default="200m-1step")
@@ -431,6 +469,7 @@ def main(argv=None):
      "vosr": install_vosr,
      "steppe": lambda: install_steppe(args.variant),
      "kandinsky-sr": install_kandinsky_sr,
+     "vsr2": install_vsr2,
      "comfyui-backend": install_comfyui_backend,
      "seedvr2-convrot": lambda: install_seed_convrot(args.precision)}[args.tool]()
 

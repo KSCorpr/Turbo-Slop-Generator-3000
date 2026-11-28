@@ -314,18 +314,26 @@ class StudioWiringTests(unittest.TestCase):
         self.assertIn("cheap low-end consumer point-and-shoot camera", styles.get_style(preset_name))
         self.assertIn("no post-processing", styles.get_style(preset_name))
 
+        image_tab_models = [
+            m for m in registry.load_base_models(settings.load_prefs())
+            if not m.family.startswith("fibo2")
+        ]
         preset_menus = [
             b for b in self.demo.blocks.values()
             if isinstance(b, gr.Dropdown) and b.label == "Saved presets"
         ]
-        self.assertEqual(len(preset_menus), len(registry.load_base_models(settings.load_prefs())))
+        self.assertEqual(len(preset_menus), len(image_tab_models))
         for menu in preset_menus:
             values = [v for _, v in menu.choices] if menu.choices and isinstance(menu.choices[0], tuple) else list(menu.choices)
             self.assertIn(preset_name, values)
 
     def test_style_choices_are_lazy_but_available_on_open(self):
+        image_tab_models = [
+            m for m in registry.load_base_models(settings.load_prefs())
+            if not m.family.startswith("fibo2")
+        ]
         functions = [fn for fn in self.demo.fns.values() if getattr(fn.fn, "__name__", "") == "load_style_choices"]
-        self.assertEqual(len(functions), len(registry.load_base_models(settings.load_prefs())))
+        self.assertEqual(len(functions), len(image_tab_models))
         for fn in functions:
             self.assertEqual(fn.outputs[0].choices, [])
             self.assertEqual(fn.outputs[1].choices, [])
@@ -352,10 +360,13 @@ class StudioWiringTests(unittest.TestCase):
         self.assertFalse(sam[7]["visible"])
 
     def test_transfers_are_direct_and_do_not_wait_for_the_gpu_queue(self):
+        image_tab_models = [
+            m for m in registry.load_base_models(settings.load_prefs())
+            if not m.family.startswith("fibo2")
+        ]
         functions = [fn for fn in self.demo.fns.values()
                      if getattr(fn.fn, "__name__", "") == "transfer_image"]
-        self.assertEqual(len(functions),
-                         3 * len(registry.load_base_models(settings.load_prefs())))
+        self.assertEqual(len(functions), 3 * len(image_tab_models))
         for fn in functions:
             self.assertFalse(fn.queue)
             self.assertTrue(any(event in ("click", "input") for _, event in fn.targets))

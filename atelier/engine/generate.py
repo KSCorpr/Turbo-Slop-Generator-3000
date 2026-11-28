@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from .. import hardware, registry, settings, system_profile, taesd, sage_attention, moss_dmd as moss_adapter
-from .. import kromoss, krea_distill as krea_adapter
+from .. import kromoss, krea_distill as krea_adapter, krea_realism_v2 as krea_rv2_adapter
 from . import comfy_backend, sdcpp
 from .sdcpp import GenRequest
 
@@ -526,6 +526,7 @@ def generate(
     moss_dmd: bool = False,
     taesd_mode: str | None = None,
     krea_distill: bool = False,
+    krea_realism_v2: bool = False,
     min_generation_area: int | None = None,
 ) -> list[Path]:
     # A benchmark supplies an in-memory placement deliberately. It must not
@@ -580,6 +581,15 @@ def generate(
             raise sdcpp.EngineError("The four-step LoRA needs sd.cpp with --sigmas and --lora-apply-mode. Run update.bat.")
         try:
             krea_adapter.require()
+        except (OSError, ValueError) as exc:
+            raise sdcpp.EngineError(str(exc)) from exc
+    if krea_realism_v2:
+        if model.id != "krea2-turbo":
+            raise sdcpp.EngineError("Krea 2 Realism V2 LoRA requires Krea 2 Turbo.")
+        if not use_comfy and "--lora-apply-mode" not in sdcpp.supported_options(sd_cli):
+            raise sdcpp.EngineError("Realism V2 LoRA requires --lora-apply-mode at_runtime. Run update.bat.")
+        try:
+            krea_rv2_adapter.require()
         except (OSError, ValueError) as exc:
             raise sdcpp.EngineError(str(exc)) from exc
     reference_limit = model.defaults.get("max_references")
@@ -646,6 +656,13 @@ def generate(
                 raise sdcpp.EngineError(
                     "MiniMax H3 W4A8 weights need sd.cpp build 1110 or newer "
                     "(asym_w4a8_int8 group_size fix). Run update.bat (or ./update.sh on Linux/Mac).")
+    if not use_comfy and model.family == "krea2_realism":
+        if diffusion and "w4a8" in diffusion.name.lower():
+            build = _engine_build_number()
+            if build is not None and build < 1139:
+                raise sdcpp.EngineError(
+                    "Krea 2 Realism W4A8 needs sd.cpp build 1139 or newer "
+                    "(W4A8 INT8 GEMM refactor, PR #2435). Run update.bat (or ./update.sh on Linux/Mac).")
     if model.family == "minimax_h3_image" and log:
         if (width, height) != (target_w, target_h):
             log(f"MiniMax H3 Image: generating at {width}x{height} "
@@ -670,6 +687,9 @@ def generate(
         if krea_distill:
             prompt = krea_adapter.strip_tag(prompt)
             comfy_loras.append((krea_adapter.path(), 1.0))
+        if krea_realism_v2:
+            prompt = krea_rv2_adapter.strip_tag(prompt)
+            comfy_loras.append((krea_rv2_adapter.path(), float(krea_rv2_adapter.STRENGTH)))
         if diffusion is None:
             raise sdcpp.EngineError(f"ComfyUI backend requires a diffusion model file for {model.name}.")
         eff_sampler = sampler or model.defaults.get("sampler", "euler")
@@ -694,6 +714,7 @@ def generate(
             init_image=init_image,
             strength=float(strength),
             vae_tiling=bool(prefs.get("flags", {}).get("vae_tiling", True)),
+            use_pixel_head=bool(prefs.get("comfyui_krea_pixel_head", True)),
             url=prefs.get("comfyui_url"),
             log=log,
         )
@@ -735,9 +756,15 @@ def generate(
     loras = list(loras or [])
     if moss_dmd:
         prompt = dmd_adapter.strip_tag(prompt)
-        loras = [(name, strength) for name, strength in loras
-                 if name not in (dmd_adapter.LORA_NAME, dmd_adapter.LORA_NAME + ".safetensors")]
-        loras.append((dmd_adapter.LORA_NAME, dmd_adapter.STRENGTH))
+        dmd_name = dmd_adapter.active_lora_name() if hasattr(dmd_adapter, "active_lora_name") else dmd_adapter.LORA_NAME
+        known_dmd = (
+            dmd_name,
+            dmd_name + ".safetensors",
+            dmd_adapter.LORA_NAME,
+            dmd_adapter.LORA_NAME + ".safetensors",
+        )
+        loras = [(name, weight) for name, weight in loras if name not in known_dmd]
+        loras.append((dmd_name, dmd_adapter.STRENGTH))
         if log:
             log(f"{model.name}: 8 Euler steps, CFG 1, LoRA {dmd_adapter.STRENGTH:g} applied at runtime (unmerged).")
     if krea_distill:
@@ -747,6 +774,13 @@ def generate(
         loras.append((krea_adapter.LORA_NAME, 1.0))
         if log:
             log("Krea 2 Turbo distillation: 4 Euler steps, fixed sigmas, CFG 1, LoRA strength 1.")
+    if krea_realism_v2:
+        prompt = krea_rv2_adapter.strip_tag(prompt)
+        loras = [(name, weight) for name, weight in loras
+                 if name not in (krea_rv2_adapter.LORA_NAME, krea_rv2_adapter.LORA_NAME + ".safetensors")]
+        loras.append((krea_rv2_adapter.LORA_NAME, krea_rv2_adapter.STRENGTH))
+        if log:
+            log(f"Krea 2 Realism V2 LoRA enabled (strength {krea_rv2_adapter.STRENGTH:g}, applied at runtime).")
 
     # Placement. auto-fit laisse sd.cpp planifier la résidence de chaque module
     # (prioritaire) ; sinon split d'encodeur sur un 2e GPU (ex. 1080 Ti). Les
@@ -827,6 +861,16 @@ def generate(
         cache_mode = targeted.get("mode") or ""
         cache_option = targeted.get("option") or ""
 
+    linear_type = ""
+    if prefs.get("auto_optimize", True):
+        sel_gpu = next((g for g in hardware.detect_gpus() if g.index == gpu_index), None)
+        if sel_gpu is None:
+            sel_gpu = hardware.auto_profile().gpu
+        if (sel_gpu is None or sel_gpu.tensor_cores) and sdcpp.gguf_supports_linear_i8(
+            diffusion, sd_cli, _engine_build_number()
+        ):
+            linear_type = "dit=i8"
+
     req = GenRequest(
         diffusion_model=diffusion, vae=vae, model_path=model_path,
         taesd=tiny_path, taesd_preview_only=tiny_mode == "preview",
@@ -836,7 +880,7 @@ def generate(
                     (["--sigmas", "minimax-h3-image"]
                      if model.family == "minimax_h3_image" and steps == 6 and schedule in (None, "", "auto")
                      else []) +
-                    (["--lora-apply-mode", "at_runtime"] if moss_dmd or krea_distill else []) +
+                    (["--lora-apply-mode", "at_runtime"] if moss_dmd or krea_distill or krea_realism_v2 else []) +
                     (["--sigmas", krea_adapter.SIGMAS] if krea_distill else []),
         prompt=final_prompt, negative=negative,
         steps=steps, cfg_scale=cfg_scale,
@@ -864,6 +908,7 @@ def generate(
         model_args=model_args,
         disable_prefetch=disable_prefetch,
         flash_attn_mode=flash_attn_mode,
+        linear_type=linear_type,
     )
     out = sdcpp.unique_output(model.family)
     base_max_vram = req.max_vram

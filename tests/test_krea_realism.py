@@ -67,14 +67,15 @@ class KreaRealismTests(unittest.TestCase):
             model = registry.get_base_model(MODEL, preferences(filename))
             comp = next(c for c in model.components if c.role == "diffusion")
             self.assertEqual(comp.repo, REPO)
-            self.assertEqual(comp.requested(), FP8 if filename == FP8 else INT8)
-            self.assertEqual(set(comp.selectable), {FP8, INT8})
+            expected = filename if filename in (FP8, W4A8) else INT8
+            self.assertEqual(comp.requested(), expected)
+            self.assertEqual(set(comp.selectable), {FP8, INT8, W4A8})
 
     def test_downloading_each_variant_reuses_all_installed_krea_dependencies(self):
         for comp in self.model.components:
             if comp.role != "diffusion":
                 self.install(comp)
-        for filename in (INT8, FP8):
+        for filename in (INT8, FP8, W4A8):
             model = registry.get_base_model(MODEL, preferences(filename))
             comp = next(c for c in model.components if c.role == "diffusion")
 
@@ -92,7 +93,7 @@ class KreaRealismTests(unittest.TestCase):
             self.assertTrue(registry.model_is_ready(model), messages)
             self.assertEqual(generate.resolve_model_files(model)["diffusion"].name, filename)
 
-    def test_menu_uses_real_metadata_and_excludes_w4a8(self):
+    def test_menu_uses_real_metadata_and_includes_w4a8(self):
         def info(repo_id, files_metadata):
             self.assertTrue(files_metadata)
             return SimpleNamespace(siblings=[SimpleNamespace(rfilename=n, size=s, lfs=None)
@@ -101,10 +102,24 @@ class KreaRealismTests(unittest.TestCase):
         with patch("huggingface_hub.HfApi") as hub:
             hub.return_value.model_info.side_effect = info
             menu = downloader.weight_choices(self.model)["diffusion"]
-        self.assertEqual({v for _, v in menu}, {FP8, INT8})
+        self.assertEqual({v for _, v in menu}, {FP8, INT8, W4A8})
         labels = {v: label for label, v in menu}
         self.assertIn("13.32 GB", labels[INT8])
         self.assertIn("13.14 GB", labels[FP8])
+        self.assertIn("7.93 GB", labels[W4A8])
+
+    def test_w4a8_requires_build_1139_or_newer(self):
+        for comp in self.model.components:
+            self.install(comp)
+        diffusion = next(c for c in self.model.components if c.role == "diffusion")
+        self.install(diffusion, W4A8)
+        (settings.BIN_DIR / "engine-manifest.json").write_text('{"tag":"master-1120-abcdef0"}')
+        with patch.object(settings, "find_sd_cli", return_value=self.root / "sd-cli"), \
+             patch.object(sdcpp, "run") as run:
+            with self.assertRaisesRegex(sdcpp.EngineError, "1139"):
+                generate.generate(MODEL, "portrait", "", 6, 1, 1152, 1792, 42, 1,
+                                  prefs_override=preferences(W4A8), save_prompt=False)
+        run.assert_not_called()
 
     def test_both_selected_checkpoints_reach_native_generation_with_simple_scheduler(self):
         for comp in self.model.components:
@@ -196,6 +211,36 @@ class KreaRealismTests(unittest.TestCase):
         self.assertIn("1152×1792", ratio.value)
         self.assertFalse(controls["Negative prompt"].visible)
         self.assertIn((1152, 1792), generate_tab._ratios_for("krea2_realism").values())
+
+    def test_realism_v2_lora_preset_wired_for_krea2_turbo(self):
+        from atelier import krea_realism_v2, model_catalog
+
+        self.assertIsNotNone(model_catalog.get("krea:realism-v2"))
+        turbo = registry.get_base_model("krea2-turbo", {})
+        rv2_preset = next(p for p in turbo.presets if p.get("krea_realism_v2"))
+        self.assertEqual((rv2_preset["steps"], rv2_preset["cfg_scale"]), (8, 1.0))
+
+        with patch.object(settings, "LORA_DIR", self.root / "loras"):
+            lp = krea_realism_v2.path()
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            lp.write_bytes(b"0" * krea_realism_v2.FILE_SIZE)
+            self.assertTrue(model_catalog.ready("krea:realism-v2"))
+
+            turbo_files = {c.role: self.install(c) for c in turbo.components if not c.optional}
+            with patch.object(settings, "find_sd_cli", return_value=self.root / "sd-cli"), \
+                 patch.object(generate, "_resolved_flags", return_value=({}, 0)), \
+                 patch.object(sdcpp, "_require"), \
+                 patch.object(sdcpp, "supported_options", return_value=frozenset({"--lora-apply-mode"})), \
+                 patch.object(sdcpp, "unique_output", return_value=self.root / "rv2.png"), \
+                 patch.object(sdcpp, "run") as run, \
+                 patch.object(sdcpp, "collect_outputs", return_value=[]):
+                generate.generate("krea2-turbo", "a portrait", "", 8, 1.0,
+                                  1024, 1024, 42, 1, krea_realism_v2=True,
+                                  prefs_override={"system_mode": "manual", "auto_optimize": False},
+                                  save_prompt=False)
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[cmd.index("--lora-apply-mode") + 1], "at_runtime")
+            self.assertIn(f"<lora:{krea_realism_v2.LORA_NAME}:1>", cmd[cmd.index("-p") + 1])
 
 
 if __name__ == "__main__":
