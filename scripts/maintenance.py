@@ -194,7 +194,7 @@ REMOVED_FEATURES = [
                "atelier/hfaccess.py", "atelier/engine/backends.py",
                "tests/test_torch_engine.py",
                "tests/fixtures/krea2_tensor_names.json"],
-     "dirs": ["atelier/torchengine", "tests/fixtures"]},
+     "dirs": ["atelier/torchengine"]},
 ]
 
 # Dossiers de données à NE JAMAIS toucher.
@@ -396,12 +396,35 @@ def report_orphan_addons(purge: bool) -> int:
 
 def clean_pycache() -> None:
     print("• Python caches (__pycache__ / .pyc)…")
+    skip_dirs = PROTECTED | {"tools_repo", ".venv", "venv", ".cache", "runtime"}
     n = 0
     for p in ROOT.rglob("__pycache__"):
-        if p.is_dir() and not any(part in PROTECTED for part in p.parts):
+        try:
+            rel_parts = p.relative_to(ROOT).parts
+        except ValueError:
+            continue
+        if p.is_dir() and not any(part in skip_dirs for part in rel_parts):
             shutil.rmtree(p, ignore_errors=True)
             n += 1
-    print(OK + f"{n} __pycache__ folder(s) purged.")
+    stray_pyc = 0
+    for ext in ("*.pyc", "*.pyo"):
+        for p in ROOT.rglob(ext):
+            try:
+                rel_parts = p.relative_to(ROOT).parts
+            except ValueError:
+                continue
+            if p.is_file() and not any(part in skip_dirs for part in rel_parts):
+                try:
+                    p.unlink()
+                    stray_pyc += 1
+                except OSError:
+                    pass
+    pytest_cache = ROOT / ".pytest_cache"
+    if pytest_cache.is_dir():
+        shutil.rmtree(pytest_cache, ignore_errors=True)
+        n += 1
+    extra = f" and {stray_pyc} stray .pyc/.pyo file(s)" if stray_pyc else ""
+    print(OK + f"{n} cache folder(s){extra} purged.")
 
 
 def _merge_dir(src: Path, dst: Path) -> bool:
@@ -500,25 +523,190 @@ def fix_local_caches(root: Path | None = None) -> None:
 
 
 def clean_tmp() -> None:
-    print("• tmp/ folder…")
-    tmp = ROOT / "tmp"
+    print("• Temporary folders (tmp/, .cache/tmp/)…")
     n = 0
-    if tmp.is_dir():
-        for p in tmp.iterdir():
+    for folder in (ROOT / "tmp", ROOT / ".cache" / "tmp"):
+        if folder.is_dir():
+            for p in folder.iterdir():
+                try:
+                    if p.is_dir():
+                        shutil.rmtree(p, ignore_errors=True)
+                    else:
+                        p.unlink()
+                    n += 1
+                except OSError:
+                    pass
+    (ROOT / ".cache" / "tmp").mkdir(parents=True, exist_ok=True)
+    print(OK + f"{n} temporary item(s) deleted.")
+
+
+def _prune_empty_dirs(base: Path, *, skip: set[str] | None = None) -> int:
+    """Remove empty subdirectories bottom-up without touching ``base`` itself."""
+    if not base.is_dir():
+        return 0
+    skip = skip or set()
+    removed = 0
+    for dirpath, _dirnames, _filenames in os.walk(base, topdown=False, followlinks=False):
+        cur = Path(dirpath)
+        if cur == base:
+            continue
+        try:
+            rel_parts = cur.relative_to(base).parts
+        except ValueError:
+            continue
+        if any(part in skip for part in rel_parts):
+            continue
+        try:
+            if not any(cur.iterdir()):
+                cur.rmdir()
+                removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def _prune_dead_json_indexes(userdata_dir: Path) -> int:
+    """Drop dead file paths from shared-weights.json and model-downloads.json."""
+    import json
+    from atelier.fileio import atomic_write_text
+
+    pruned = 0
+    # 1. userdata/model-downloads.json: {path_str: metadata}
+    downloads = userdata_dir / "model-downloads.json"
+    if downloads.is_file():
+        try:
+            data = json.loads(downloads.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                kept = {k: v for k, v in data.items() if isinstance(k, str) and Path(k).is_file()}
+                diff = len(data) - len(kept)
+                if diff > 0:
+                    atomic_write_text(downloads, json.dumps(kept, ensure_ascii=False))
+                    pruned += diff
+        except (OSError, ValueError):
+            pass
+
+    # 2. userdata/shared-weights.json: {sha256: {path_str: fingerprint}}
+    shared = userdata_dir / "shared-weights.json"
+    if shared.is_file():
+        try:
+            data = json.loads(shared.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                cleaned: dict[str, dict] = {}
+                diff = 0
+                for sha, files in data.items():
+                    if not isinstance(files, dict):
+                        continue
+                    live = {p: fp for p, fp in files.items() if isinstance(p, str) and Path(p).is_file()}
+                    diff += len(files) - len(live)
+                    if live:
+                        cleaned[sha] = live
+                if diff > 0:
+                    atomic_write_text(shared, json.dumps(cleaned, ensure_ascii=False))
+                    pruned += diff
+        except (OSError, ValueError):
+            pass
+    return pruned
+
+
+def clean_obsolete_artifacts(root: Path | None = None) -> int:
+    """Remove safe obsolete leftovers (aborted engine swaps, stale staging files,
+    extra update backups, empty folders, and dead metadata index entries).
+
+    Never deletes user models, LoRAs, outputs, settings, or `.engine-previous`
+    (needed by rollback-engine.bat).
+    """
+    base = ROOT if root is None else Path(root)
+    print("• Obsolete leftovers (aborted engine/update staging, empty dirs, dead indexes)…")
+    removed = 0
+    freed = 0
+
+    # 1. Aborted engine update staging/broken/swap folders (keep .engine-previous!)
+    for candidate in sorted(base.iterdir()) if base.is_dir() else []:
+        name = candidate.name
+        if name in {".engine-broken", ".engine-swap"} or name.startswith(".engine-stage-"):
+            if candidate.is_dir():
+                freed += _dir_size(candidate)
+                shutil.rmtree(candidate, ignore_errors=True)
+                if not candidate.exists():
+                    removed += 1
+            elif candidate.is_file():
+                try:
+                    freed += candidate.stat().st_size
+                    candidate.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+
+    # 2. Interrupted atomic-write staging files (*.new in code dirs, .*.tmp in userdata)
+    code_skip = PROTECTED | {"tools_repo", ".venv", "venv", ".cache", "runtime", ".update-backup"}
+    for p in base.rglob("*.new"):
+        try:
+            rel_parts = p.relative_to(base).parts
+        except ValueError:
+            continue
+        if p.is_file() and not any(part in code_skip for part in rel_parts):
             try:
-                if p.is_dir():
-                    shutil.rmtree(p, ignore_errors=True)
-                else:
-                    p.unlink()
-                n += 1
+                freed += p.stat().st_size
+                p.unlink()
+                removed += 1
             except OSError:
                 pass
-    print(OK + f"{n} temporary item(s) deleted.")
+    userdata_dir = base / "userdata"
+    if userdata_dir.is_dir():
+        for p in userdata_dir.glob(".*.tmp"):
+            if p.is_file():
+                try:
+                    freed += p.stat().st_size
+                    p.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+
+    # 3. Extra older ZIP update backups (keep the single newest for --rollback)
+    backup_dir = base / ".update-backup"
+    if backup_dir.is_dir():
+        saves = sorted(p for p in backup_dir.iterdir() if p.is_dir())
+        for old in saves[:-1]:
+            freed += _dir_size(old)
+            shutil.rmtree(old, ignore_errors=True)
+            if not old.exists():
+                removed += 1
+
+    # 4. Empty leftover directories in code, tools_repo, and models (excluding models/custom)
+    empty_removed = 0
+    for folder, skip in (
+        (base / "atelier", {"__pycache__"}),
+        (base / "scripts", {"__pycache__"}),
+        (base / "tools_repo", {".venv", ".git", "source", "comfy", "models", "model"}),
+    ):
+        empty_removed += _prune_empty_dirs(folder, skip=skip)
+    try:
+        from atelier import settings
+        models_dir = settings.MODELS_DIR if root is None else base / "models"
+    except Exception:  # noqa: BLE001
+        models_dir = base / "models"
+    empty_removed += _prune_empty_dirs(models_dir, skip={"custom", ".cache"})
+
+    # 5. Dead paths inside userdata JSON weight indexes
+    pruned_entries = _prune_dead_json_indexes(userdata_dir)
+
+    parts = []
+    if removed:
+        parts.append(f"{removed} leftover artifact(s) ({_human(freed)})")
+    if empty_removed:
+        parts.append(f"{empty_removed} empty folder(s)")
+    if pruned_entries:
+        parts.append(f"{pruned_entries} stale index entry/entries")
+    if parts:
+        print(OK + "cleaned " + ", ".join(parts) + ".")
+    else:
+        print(OK + "no obsolete leftovers (clean).")
+    return removed + empty_removed + pruned_entries
 
 
 def _expected_model_dirs() -> set[str]:
     """Model directories used by the current generation and tool catalog."""
-    from atelier import image_splats, registry, settings, taesd
+    from atelier import addons, h3_video, image_splats, registry, settings, taesd
     prefs = settings.load_prefs()
     repos: set[str] = set()
     for m in registry.load_base_models(prefs):
@@ -526,10 +714,159 @@ def _expected_model_dirs() -> set[str]:
     up = registry.upscaler_config().get("repo")
     if up:
         repos.add(up)
+    for entry in registry.modern_upscaler_files():
+        if isinstance(entry, dict) and entry.get("repo"):
+            repos.add(entry["repo"])
     repos.update(spec.repo for spec in image_splats.TRIPO)
     repos.update(spec.repo for spec in taesd.SPECS.values())
+    # MiniMax H3 Video & HyperFlow Flash weights + learned 3D upscaler.
+    for table in (h3_video.DIFFUSION_VARIANTS, h3_video.ENCODER_VARIANTS,
+                  h3_video.VIDEO_VAE_VARIANTS, h3_video.HIRES_UPSCALER_VARIANTS):
+        for entry in table.values():
+            if entry is not None and entry.repo:
+                repos.add(entry.repo)
+    if h3_video.AUDIO_VAE.repo:
+        repos.add(h3_video.AUDIO_VAE.repo)
+    # Krea 2 PixelHead (Zero-VAE decoder for ComfyUI backend).
+    if addons.KREA2_PIXELHEAD_REPO:
+        repos.add(addons.KREA2_PIXELHEAD_REPO)
     # Installés depuis l'onglet 3D, hors du catalogue des modèles d'image.
     return {settings.model_repo_dir(r).name for r in repos if r} | {"trellis"}
+
+
+def _path_size(p: Path) -> int:
+    if p.is_dir():
+        return _dir_size(p)
+    try:
+        return p.stat().st_size if p.is_file() else 0
+    except OSError:
+        return 0
+
+
+def _collect_obsolete_files(root: Path | None = None) -> list[tuple[Path, str]]:
+    """Find obsolete replaced weights and aborted downloads that can be reclaimed."""
+    base = ROOT if root is None else Path(root)
+    try:
+        from atelier import settings
+        models_dir = settings.MODELS_DIR if root is None else base / "models"
+        lora_dir = settings.LORA_DIR if root is None else base / "loras"
+    except Exception:  # noqa: BLE001
+        models_dir = base / "models"
+        lora_dir = base / "loras"
+    tools_dir = base / "tools_repo"
+
+    found: list[tuple[Path, str]] = []
+    seen: set[Path] = set()
+
+    def add(path: Path, reason: str) -> None:
+        try:
+            rp = path.resolve()
+        except OSError:
+            rp = path
+        if rp in seen or not path.exists():
+            return
+        seen.add(rp)
+        found.append((path, reason))
+
+    # 1. Replaced Toolkit weights: briaai/RMBG-1.4 -> ZhengPeng7/BiRefNet
+    bg_model = tools_dir / "bg" / "model"
+    if bg_model.is_dir():
+        has_rmbg = any((bg_model / name).exists() for name in ("briarmbg.py", "MyConfig.py"))
+        has_birefnet = (bg_model / "birefnet.py").is_file()
+        if has_rmbg and not has_birefnet:
+            add(bg_model, "obsolete RMBG-1.4 weights (replaced by BiRefNet)")
+        elif has_rmbg and has_birefnet:
+            for name in ("briarmbg.py", "MyConfig.py", "pytorch_model.bin", "model.pth"):
+                if (bg_model / name).is_file():
+                    add(bg_model / name, "leftover RMBG-1.4 file (replaced by BiRefNet)")
+
+    # 2. Replaced Toolkit weights: Depth-Anything-V2 -> Depth Anything 3 (DA3-SMALL)
+    depth_dir = tools_dir / "depth"
+    depth_model = depth_dir / "model"
+    if depth_model.is_dir():
+        has_v2 = (depth_model / "preprocessor_config.json").is_file()
+        has_da3 = (depth_dir / "source").is_dir()
+        if has_v2 and not has_da3:
+            add(depth_model, "obsolete Depth Anything V2 weights (replaced by Depth Anything 3)")
+        elif has_v2 and has_da3:
+            add(depth_model / "preprocessor_config.json",
+                "leftover Depth Anything V2 config (replaced by Depth Anything 3)")
+
+    # 3. Superseded Kromoss weights — ONLY when the newer OPD-priming replacement is already present
+    kromoss_lora_dir = lora_dir / "kromoss-dmd2"
+    new_kromoss_lora = kromoss_lora_dir / "experimental" / "opd-priming-8-steps-dmd2-lora_cfg-static.safetensors"
+    old_kromoss_lora = kromoss_lora_dir / "8-steps-dmd2-lora.safetensors"
+    if new_kromoss_lora.is_file() and new_kromoss_lora.stat().st_size > 0 and old_kromoss_lora.is_file():
+        add(old_kromoss_lora, "superseded Kromoss DMD2 LoRA (OPD-priming already installed)")
+
+    kromoss_diff = models_dir / "lodestones__Kromoss" / "diffusion_models"
+    for old_name, new_name in (
+        ("kromoss_int8_convrot.safetensors", "kromoss_int8_convrot_OPD-priming.safetensors"),
+        ("kromoss_bf16.safetensors", "kromoss_bf16_OPD-priming.safetensors"),
+    ):
+        old_p = kromoss_diff / old_name
+        new_p = kromoss_diff / new_name
+        if new_p.is_file() and new_p.stat().st_size > 0 and old_p.is_file():
+            add(old_p, f"superseded Kromoss checkpoint ({new_name} already installed)")
+
+    # 4. Aborted / incomplete downloads (*.part, *.incomplete, .*.shared)
+    #    Note: keep .metadata/.lock inside .cache/huggingface/download/ (used by model_updates).
+    skip_walk = {".venv", ".git", "source", "comfy", "__pycache__", "python", "offload"}
+    for scan_root in (models_dir, tools_dir, lora_dir):
+        if not scan_root.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(scan_root, followlinks=False):
+            dirnames[:] = [d for d in dirnames if d not in skip_walk]
+            cur = Path(dirpath)
+            in_hf_dl = cur.name == "download" and ".cache" in cur.parts
+            for name in filenames:
+                p = cur / name
+                if name.endswith(".incomplete"):
+                    add(p, "incomplete download")
+                elif not in_hf_dl and (name.endswith(".part") or (name.startswith(".") and name.endswith(".shared"))):
+                    add(p, "aborted partial download")
+    return found
+
+
+def report_obsolete_files(purge: bool, root: Path | None = None) -> int:
+    """Detect (and optionally purge) obsolete replaced weights and incomplete downloads."""
+    print("• Obsolete weights & incomplete downloads…")
+    base = ROOT if root is None else Path(root)
+    items = _collect_obsolete_files(root=root)
+    if not items:
+        print(OK + "no obsolete weight or incomplete download (clean).")
+        return 0
+    total = 0
+    for path, reason in items:
+        size = _path_size(path)
+        total += size
+        try:
+            label = str(path.relative_to(base))
+        except ValueError:
+            label = str(path)
+        if path.is_dir():
+            label += "/"
+        print(f"    - {label}  ({_human(size)}) — {reason}")
+    if purge:
+        freed = 0
+        for path, _reason in items:
+            sz = _path_size(path)
+            try:
+                if path.is_dir():
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if not path.exists():
+                freed += sz
+                print(OK + f"deleted: {path.name}")
+            else:
+                _warn(f"partial deletion: {path.name}")
+        print(OK + f"{_human(freed)} reclaimed.")
+        return 0
+    print(INFO + f"{len(items)} obsolete item(s) = {_human(total)} reclaimable.")
+    return total
 
 
 def report_orphan_models(prune: bool) -> int:
@@ -1184,10 +1521,12 @@ def main() -> int:
     clean_pycache()
     migrate_legacy_caches()
     clean_tmp()
+    clean_obsolete_artifacts()
     fix_local_caches()
     check_catalog()
     recoverable += report_orphan_addons(purge)
     recoverable += report_orphan_models(prune_models)
+    recoverable += report_obsolete_files(purge)
     check_orphan_modules()
     check_install_complete()
 
@@ -1197,6 +1536,8 @@ def main() -> int:
             freed = clean_removed_features(True)
             freed += report_orphan_addons(True)
             freed += report_orphan_models(True)
+            freed += report_obsolete_files(True)
+            clean_obsolete_artifacts()
             recoverable = 0
         else:
             print(INFO + "nothing deleted.")
@@ -1221,10 +1562,10 @@ def main() -> int:
     if recoverable > 0:
         # Un chiffre global, puis la commande exacte : c'est tout ce qu'il faut
         # pour décider, sans avoir à additionner les lignes soi-même.
-        print(f"💾 {_human(recoverable)} reclaimable (leftovers from removed "
-              "features).")
-        print("   To reclaim it:  update.bat --clean   (./update.sh --clean "
-              "on Linux/Mac)")
+        print(f"💾 {_human(recoverable)} reclaimable (obsolete files, replaced "
+              "weights, or leftovers from removed features).")
+        print("   To reclaim it:  update.bat --clean   (or update.bat --purge "
+              "without prompt)")
     stale = ((engine_stale and not update_engine)
              or (trellis_stale and not update_trellis))
     if stale:

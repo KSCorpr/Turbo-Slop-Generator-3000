@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Le seul bouton de mise à jour : le code, le ménage, le moteur sd.cpp, puis
-# le moteur 3D, puis la vérification des modèles installés. Chaque étape reste
-# atteignable seule (--clean, --engine, --trellis, --code, --models).
+# Le seul bouton de mise à jour : le code, le ménage (fichiers obsolètes),
+# le moteur sd.cpp, puis le moteur 3D, puis la vérification des modèles.
+# Chaque étape reste atteignable seule (--clean, --purge, --engine, --trellis, --code, --models).
 cd "$(dirname "$0")" || exit 1
 APP_ROOT="$(pwd)"
 export UV_CACHE_DIR="$APP_ROOT/.cache/uv"

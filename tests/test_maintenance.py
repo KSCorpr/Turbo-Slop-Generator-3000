@@ -283,3 +283,153 @@ class MenuTests(unittest.TestCase):
         def boom(prompt):
             raise AssertionError("question posée pour zéro octet")
         self.assertFalse(M.confirm_purge(0, read=boom))
+
+
+class ObsoleteCleanupTests(unittest.TestCase):
+    """Automatic leftover cleanup + measured purge of obsolete weights/downloads."""
+
+    def test_live_h3_video_pixelhead_and_test_fixtures_are_protected(self):
+        expected = M._expected_model_dirs()
+        for folder in (
+            "VideoRebirthAI__hyperflow-h3-flash",
+            "Kijai__MiniMax-H3-experimental",
+            "LBH-123-AI__Minimax_h3_latent_Upscaler",
+            "pocis__Krea-2-PixelHead",
+        ):
+            self.assertIn(folder, expected)
+        retired_dirs = {rel for feature in M.REMOVED_FEATURES for rel in feature["dirs"]}
+        self.assertNotIn("tests/fixtures", retired_dirs)
+
+    def test_clean_obsolete_artifacts_removes_junk_and_preserves_rollback_and_custom(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Engine leftovers: broken/swap/stage go away; .engine-previous stays!
+            for d in (".engine-broken", ".engine-swap", ".engine-stage-abc", ".engine-previous"):
+                (root / d).mkdir()
+                (root / d / "sd-cli.exe").write_bytes(b"bin")
+            # Interrupted staging files
+            (root / "atelier").mkdir()
+            (root / "atelier" / "old.py.new").write_text("partial", encoding="utf-8")
+            (root / "atelier" / "empty_sub").mkdir()
+            (root / "userdata").mkdir()
+            (root / "userdata" / ".prefs.json.123.tmp").write_text("tmp", encoding="utf-8")
+            # Multiple ZIP backups: keep newest only
+            for stamp in ("20260101-000001", "20260102-000002", "20260103-000003"):
+                (root / ".update-backup" / stamp).mkdir(parents=True)
+                (root / ".update-backup" / stamp / "app.py").write_text(stamp, encoding="utf-8")
+            # Empty dirs in models/: remove empty repo dir, preserve models/custom
+            (root / "models" / "custom").mkdir(parents=True)
+            (root / "models" / "empty__repo").mkdir(parents=True)
+            live_weight = root / "models" / "live__repo" / "model.safetensors"
+            live_weight.parent.mkdir(parents=True)
+            live_weight.write_bytes(b"weights")
+            dead_weight = root / "models" / "gone__repo" / "gone.safetensors"
+            # JSON indexes with one live and one dead entry each
+            (root / "userdata" / "model-downloads.json").write_text(
+                json.dumps({
+                    str(live_weight): {"repo": "live/repo"},
+                    str(dead_weight): {"repo": "gone/repo"},
+                }),
+                encoding="utf-8",
+            )
+            (root / "userdata" / "shared-weights.json").write_text(
+                json.dumps({
+                    "a" * 64: {str(live_weight): [7, 1, 1, 1], str(dead_weight): [1, 1, 1, 1]},
+                    "b" * 64: {str(dead_weight): [1, 1, 1, 1]},
+                }),
+                encoding="utf-8",
+            )
+
+            cleaned = M.clean_obsolete_artifacts(root=root)
+            self.assertGreater(cleaned, 0)
+            self.assertFalse((root / ".engine-broken").exists())
+            self.assertFalse((root / ".engine-swap").exists())
+            self.assertFalse((root / ".engine-stage-abc").exists())
+            self.assertTrue((root / ".engine-previous" / "sd-cli.exe").is_file())
+            self.assertFalse((root / "atelier" / "old.py.new").exists())
+            self.assertFalse((root / "atelier" / "empty_sub").exists())
+            self.assertFalse((root / "userdata" / ".prefs.json.123.tmp").exists())
+            self.assertFalse((root / ".update-backup" / "20260101-000001").exists())
+            self.assertFalse((root / ".update-backup" / "20260102-000002").exists())
+            self.assertTrue((root / ".update-backup" / "20260103-000003" / "app.py").is_file())
+            self.assertTrue((root / "models" / "custom").is_dir())
+            self.assertFalse((root / "models" / "empty__repo").exists())
+            self.assertTrue(live_weight.is_file())
+
+            dl_idx = json.loads((root / "userdata" / "model-downloads.json").read_text(encoding="utf-8"))
+            self.assertEqual(list(dl_idx.keys()), [str(live_weight)])
+            sh_idx = json.loads((root / "userdata" / "shared-weights.json").read_text(encoding="utf-8"))
+            self.assertEqual(list(sh_idx.keys()), ["a" * 64])
+            self.assertEqual(list(sh_idx["a" * 64].keys()), [str(live_weight)])
+
+    def test_report_obsolete_files_handles_replaced_toolkit_kromoss_and_partials(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Legacy RMBG-1.4 (no BiRefNet yet)
+            bg = root / "tools_repo" / "bg" / "model"
+            bg.mkdir(parents=True)
+            (bg / "briarmbg.py").write_text("# old", encoding="utf-8")
+            (bg / "model.safetensors").write_bytes(b"12345")
+
+            # 2. Depth Anything 3 installed + leftover V2 preprocessor_config.json
+            depth = root / "tools_repo" / "depth"
+            (depth / "source").mkdir(parents=True)
+            (depth / "model").mkdir(parents=True)
+            (depth / "model" / "model.safetensors").write_bytes(b"da3")
+            (depth / "model" / "preprocessor_config.json").write_text("{}", encoding="utf-8")
+
+            # 3. Legacy Kromoss LoRA WITHOUT OPD-priming -> must NOT be flagged
+            k_lora = root / "loras" / "kromoss-dmd2"
+            k_lora.mkdir(parents=True)
+            old_lora = k_lora / "8-steps-dmd2-lora.safetensors"
+            old_lora.write_bytes(b"oldlora")
+
+            # 4. Incomplete download + HF metadata (metadata must survive!)
+            hf_dl = root / "models" / "some__repo" / ".cache" / "huggingface" / "download"
+            hf_dl.mkdir(parents=True)
+            inc = hf_dl / "blob.incomplete"
+            inc.write_bytes(b"half")
+            meta = hf_dl / "model.safetensors.metadata"
+            meta.write_text("commit\netag\n", encoding="utf-8")
+            part = root / "models" / "some__repo" / "weights.gguf.part"
+            part.write_bytes(b"part")
+
+            items = M._collect_obsolete_files(root=root)
+            paths = {p for p, _ in items}
+            self.assertIn(bg, paths)
+            self.assertIn(depth / "model" / "preprocessor_config.json", paths)
+            self.assertNotIn(depth / "model" / "model.safetensors", paths)
+            self.assertNotIn(old_lora, paths)
+            self.assertIn(inc, paths)
+            self.assertIn(part, paths)
+            self.assertNotIn(meta, paths)
+
+            # Once OPD-priming LoRA is installed, the legacy LoRA becomes reclaimable.
+            new_lora = k_lora / "experimental" / "opd-priming-8-steps-dmd2-lora_cfg-static.safetensors"
+            new_lora.parent.mkdir(parents=True)
+            new_lora.write_bytes(b"newlora")
+            items = M._collect_obsolete_files(root=root)
+            self.assertIn(old_lora, {p for p, _ in items})
+
+            # Dry-run measures without deleting
+            reclaimable = M.report_obsolete_files(purge=False, root=root)
+            self.assertGreater(reclaimable, 0)
+            self.assertTrue(old_lora.is_file())
+            self.assertTrue(inc.is_file())
+
+            # Purge deletes only obsolete items and keeps live weights + HF metadata
+            self.assertEqual(M.report_obsolete_files(purge=True, root=root), 0)
+            self.assertFalse(bg.exists())
+            self.assertFalse((depth / "model" / "preprocessor_config.json").exists())
+            self.assertTrue((depth / "model" / "model.safetensors").is_file())
+            self.assertFalse(old_lora.exists())
+            self.assertTrue(new_lora.is_file())
+            self.assertFalse(inc.exists())
+            self.assertFalse(part.exists())
+            self.assertTrue(meta.is_file())
+

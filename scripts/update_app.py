@@ -548,7 +548,24 @@ def update(check_only: bool = False) -> int:
             written.append(rel)
         for rel in removed:
             _backup(rel, stamp_dir)
-            (ROOT / rel).unlink(missing_ok=True)
+            target = ROOT / rel
+            target.unlink(missing_ok=True)
+            parent = target.parent
+            while parent != ROOT and parent.is_dir():
+                try:
+                    rel_parent = parent.relative_to(ROOT).as_posix()
+                except ValueError:
+                    break
+                if _is_protected(rel_parent):
+                    break
+                try:
+                    if not any(parent.iterdir()):
+                        parent.rmdir()
+                    else:
+                        break
+                except OSError:
+                    break
+                parent = parent.parent
     except OSError as exc:
         _say(ERR + f"cannot write ({exc}).")
         _say("    Is the application still open? Close it and run update.bat "
@@ -586,7 +603,8 @@ def update(check_only: bool = False) -> int:
     return 0
 
 
-def run_rest(engine: bool, trellis: bool, clean: bool, models: bool = False) -> int:
+def run_rest(engine: bool, trellis: bool, clean: bool, models: bool = False,
+             purge: bool = False) -> int:
     """Les trois étapes qui suivent le code, dans le même sous-processus.
 
     En SOUS-PROCESSUS, et ce n'est pas un détail de style. Ce programme vient
@@ -601,9 +619,10 @@ def run_rest(engine: bool, trellis: bool, clean: bool, models: bool = False) -> 
     voulu. Les découper ici rejouerait ses vérifications trois fois et
     laisserait leur ordre dépendre de celui-ci.
 
-    `--ask-purge` plutôt que `--purge` : la mise à jour peut proposer de
-    libérer plusieurs gigaoctets, elle ne peut pas en décider. Le total est
-    montré, la question est posée, et sans terminal la réponse est non.
+    `--ask-purge` plutôt que `--purge` par défaut : la mise à jour peut
+    proposer de libérer plusieurs gigaoctets, elle ne peut pas en décider. Le
+    total est montré, la question est posée, et sans terminal la réponse est
+    non. `--purge` (demandé explicitement) supprime sans redemander.
     """
     import subprocess
     script = ROOT / "scripts" / "maintenance.py"
@@ -618,7 +637,7 @@ def run_rest(engine: bool, trellis: bool, clean: bool, models: bool = False) -> 
     if trellis:
         args.append("--update-trellis")
     if clean:
-        args.append("--ask-purge")
+        args.append("--purge" if purge else "--ask-purge")
     if models:
         args.append("--check-models")
     _say("")
@@ -663,6 +682,8 @@ def selected_steps(args) -> dict:
     autres, ce besoin est réel, il ne méritait juste pas trois fichiers.
     """
     asked = {name: bool(getattr(args, name, False)) for name in STEPS}
+    if getattr(args, "purge", False):
+        asked["clean"] = True
     if any(asked.values()):
         return asked
     return {name: True for name in STEPS}
@@ -718,8 +739,11 @@ def main() -> int:
     steps.add_argument("--code", action="store_true",
                        help="the application code, from GitHub")
     steps.add_argument("--clean", action="store_true",
-                       help="delete what removed features left behind, and "
-                            "check the installation")
+                       help="clean obsolete files, replaced weights, and "
+                            "orphans (asks before deleting heavy files)")
+    steps.add_argument("--purge", action="store_true",
+                       help="same as --clean, deleting obsolete weights and "
+                            "orphans without prompting")
     steps.add_argument("--engine", action="store_true",
                        help="the sd.cpp engine (images and video)")
     steps.add_argument("--trellis", action="store_true",
@@ -747,7 +771,8 @@ def main() -> int:
         return subprocess.call([sys.executable, str(ROOT / "scripts/check_model_updates.py")], cwd=str(ROOT))
     if any(want[name] for name in ("clean", "engine", "trellis")):
         code = run_rest(engine=want["engine"], trellis=want["trellis"],
-                        clean=want["clean"], models=want["models"]) or code
+                        clean=want["clean"], models=want["models"],
+                        purge=bool(args.purge)) or code
     _say("")
     _say(INFO + "start the app again with run.bat.")
     return code

@@ -379,6 +379,14 @@ class OneButtonTests(unittest.TestCase):
         self.assertIsNone(calls.get("subprocess"))
         self.assertEqual(calls["exit"], 1)
 
+    def test_purge_flag_runs_cleanup_without_prompting(self):
+        calls = self._main(["--purge"])
+        self.assertNotIn("update", calls)
+        cmd = calls["subprocess"][0]
+        self.assertIn("--purge", cmd)
+        self.assertNotIn("--ask-purge", cmd)
+        self.assertNotIn("--update-engine", cmd)
+
     def test_a_missing_maintenance_script_is_said_not_crashed(self):
         """Une extraction partielle laisse un dossier incomplet. Le code, lui,
         est posé : l'utilisateur doit l'apprendre, pas voir une trace."""
@@ -386,3 +394,24 @@ class OneButtonTests(unittest.TestCase):
             with patch.object(U, "ROOT", Path(tmp)):
                 self.assertEqual(
                     U.run_rest(engine=True, trellis=True, clean=True), 1)
+
+    def test_zip_update_prunes_empty_dirs_left_by_removed_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            obsolete = root / "atelier" / "legacy_sub" / "dead.py"
+            obsolete.parent.mkdir(parents=True)
+            obsolete.write_text("X = 0\n", encoding="utf-8")
+            (root / "app.py").write_text("print('v1')\n", encoding="utf-8")
+            man = root / "userdata" / "app-update.json"
+            man.parent.mkdir(parents=True)
+            man.write_text(json.dumps({"files": ["app.py", "atelier/legacy_sub/dead.py"]}),
+                           encoding="utf-8")
+            with patch.object(U, "ROOT", root), \
+                 patch.object(U, "MANIFEST", man), \
+                 patch.object(U, "BACKUP_DIR", root / ".update-backup"), \
+                 patch.object(U, "_fetch", return_value=archive(SANE)), \
+                 patch.object(U, "_latest_commit", return_value={}):
+                self.assertEqual(U.update(), 0)
+            self.assertFalse(obsolete.exists())
+            self.assertFalse((root / "atelier" / "legacy_sub").exists())
+
