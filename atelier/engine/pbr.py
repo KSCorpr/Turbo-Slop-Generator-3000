@@ -31,8 +31,6 @@ MAP_ORDER: tuple[str, ...] = (
     "roughness",
     "specular",
     "reflection",
-    "metallic",
-    "ao",
 )
 
 
@@ -357,20 +355,20 @@ def compute_pbr_maps(
     specular_strength: float = 1.0,
     reflection_strength: float = 1.0,
     seamless: bool = False,
-    normal_format: str = "opengl",
+    normal_format: str = "directx",
     invert_bump: bool = False,
     invert_roughness: bool = False,
     ai_maps: dict[str, np.ndarray] | None = None,
 ) -> dict[str, Image.Image]:
-    """Generate the full calibrated PBR map set from a single RGB texture image.
+    """Generate the 6 calibrated PBR maps (3ds Max / V-Ray ready) from a single RGB texture.
 
     Returns PIL Images keyed by `color`, `normal`, `bump`, `roughness`,
-    `specular`, `reflection`, `metallic`, and `ao`.
+    `specular`, and `reflection` (no AO map).
     """
     rgb_img = image.convert("RGB")
     w, h = rgb_img.size
     src = np.asarray(rgb_img, dtype=np.float32) / 255.0
-    opengl = (normal_format or "opengl").lower() != "directx"
+    opengl = (normal_format or "directx").lower() == "opengl"
 
     analytical_bump = extract_analytical_bump(
         src,
@@ -380,12 +378,11 @@ def compute_pbr_maps(
     )
 
     if ai_maps:
-        # 1. Color (Albedo): Marigold IID de-lit Albedo + native high-frequency detail transfer
+        # 1. Color (Diffuse / Albedo): Marigold IID de-lit Albedo + native high-frequency detail transfer
         ai_albedo = _resize_float(ai_maps["albedo"], (w, h))
         src_detail = _high_freq_detail(src, sigma=2.2, seamless=seamless)
         color = np.clip(ai_albedo + float(detail_preserve) * 0.75 * src_detail, 0.0, 1.0).astype(np.float32)
         if delight_strength < 0.99:
-            # Allow blending back slightly toward analytical delight if user lowers delight slider
             delit_src = delight_color(src, strength=delight_strength, seamless=seamless)
             ai_weight = float(np.clip(0.35 + 0.65 * delight_strength, 0.0, 1.0))
             color = np.clip(ai_weight * color + (1.0 - ai_weight) * delit_src, 0.0, 1.0).astype(np.float32)
@@ -393,7 +390,6 @@ def compute_pbr_maps(
         # 2. Normals & Bump: Marigold Normals -> Frankot-Chellappa Height + native micro-detail
         ai_norm_rgb = _resize_float(ai_maps["normals"], (w, h))
         ai_vec = ai_norm_rgb * 2.0 - 1.0
-        # Normalize vector length after bilinear upsampling
         vlen = np.sqrt(np.sum(ai_vec * ai_vec, axis=-1, keepdims=True) + 1e-8)
         ai_vec = ai_vec / vlen
         # Marigold normals are OpenGL-oriented (+X right, +Y up, +Z toward viewer).
@@ -451,7 +447,7 @@ def compute_pbr_maps(
         centered = raw_rough - float(np.mean(raw_rough))
         roughness = np.clip(float(roughness_bias) + centered * float(roughness_contrast), 0.02, 0.99).astype(np.float32)
 
-        # Analytical metallic prior: high brightness + smoother micro-surface, scaled by metallic_bias
+        # Analytical metallic prior used internally to calibrate Reflection & Specular F0
         smoothness_est = 1.0 - roughness
         sat = np.max(color, axis=-1) - np.min(color, axis=-1)
         metal_score = np.clip(0.55 * smoothness_est + 0.30 * _luminance(color) + 0.15 * sat, 0.0, 1.0)
@@ -461,27 +457,18 @@ def compute_pbr_maps(
         else:
             metallic = np.clip((metal_score - (0.65 - 0.55 * mb)) * 2.2 * mb + 0.25 * mb * metal_score, 0.0, 1.0).astype(np.float32)
 
-    if invert_roughness:
-        roughness_out = 1.0 - roughness
-    else:
-        roughness_out = roughness
+    roughness_out = (1.0 - roughness) if invert_roughness else roughness
 
-    # 4. Crevice Ambient Occlusion (used directly + prevents fake highlights inside grooves)
-    ao = ambient_occlusion_from_height(bump, seamless=seamless)
-
-    # 5. Reflection map (smoothness-weighted reflectance boosted by metallicity, masked by AO)
-    #    Always derived from physical roughness (before any user Glossiness flip).
+    # 4. Reflection map (V-Ray VRayMtl Reflect slot: clean smoothness/metallic reflectance, no baked AO)
     smoothness = np.clip(1.0 - roughness, 0.0, 1.0)
     base_refl = (smoothness ** 1.35) * (0.65 + 0.35 * metallic) + 0.28 * metallic
-    reflection = np.clip(base_refl * (0.35 + 0.65 * ao) * float(reflection_strength), 0.0, 1.0).astype(np.float32)
+    reflection = np.clip(base_refl * float(reflection_strength), 0.0, 1.0).astype(np.float32)
 
-    # 6. Specular map (PBR F0 color map: dielectric achromatic F0 -> metallic tinted by Albedo)
-    #    Modulated by cavity AO and subtle smoothness attenuation.
-    dielectric_f0 = (0.32 + 0.28 * smoothness) * (0.45 + 0.55 * ao)
+    # 5. Specular map (PBR F0 color map: dielectric achromatic F0 -> metallic tinted by Color, no baked AO)
+    dielectric_f0 = 0.32 + 0.28 * smoothness
     dielectric_rgb = np.repeat(dielectric_f0[..., None], 3, axis=-1)
-    metal_rgb = color * (0.65 + 0.35 * ao)[..., None]
     specular = np.clip(
-        ((1.0 - metallic[..., None]) * dielectric_rgb + metallic[..., None] * metal_rgb) * float(specular_strength),
+        ((1.0 - metallic[..., None]) * dielectric_rgb + metallic[..., None] * color) * float(specular_strength),
         0.0,
         1.0,
     ).astype(np.float32)
@@ -501,8 +488,6 @@ def compute_pbr_maps(
         "roughness": _to_gray_img(roughness_out),
         "specular": _to_rgb_img(specular),
         "reflection": _to_gray_img(reflection),
-        "metallic": _to_gray_img(metallic),
-        "ao": _to_gray_img(ao),
     }
 
 
@@ -568,7 +553,7 @@ def generate_pbr(
     specular_strength: float = 1.0,
     reflection_strength: float = 1.0,
     seamless: bool = False,
-    normal_format: str = "opengl",
+    normal_format: str = "directx",
     invert_bump: bool = False,
     invert_roughness: bool = False,
     ai_steps: int = artifacts.DEFAULT_AI_STEPS,
@@ -576,7 +561,7 @@ def generate_pbr(
     name_prefix: str = "texture",
     log: Callable[[str], None] = print,
 ) -> PbrResult:
-    """Run PBR extraction (analytical or AI-hybrid), save PNGs, and bundle a ZIP archive."""
+    """Run PBR extraction (analytical or AI-hybrid), save 6 PNGs, and bundle a ZIP archive."""
     if image is None:
         raise ValueError("Load a source texture image first.")
     settings.ensure_dirs()
@@ -631,7 +616,8 @@ def generate_pbr(
 
     saved: dict[str, Path] = {}
     for key in MAP_ORDER:
-        dest = out_dir / f"{safe_prefix}_{key}.png"
+        file_suffix = "glossiness" if (key == "roughness" and invert_roughness) else key
+        dest = out_dir / f"{safe_prefix}_{file_suffix}.png"
         maps[key].save(dest, format="PNG")
         saved[key] = dest
 
@@ -641,5 +627,5 @@ def generate_pbr(
             zf.write(saved[key], arcname=saved[key].name)
 
     elapsed = time.monotonic() - t0
-    log(f"Done in {elapsed:.1f}s — saved 8 PBR maps + ZIP pack to {out_dir}.")
+    log(f"Done in {elapsed:.1f}s — saved {len(MAP_ORDER)} PBR maps + ZIP pack to {out_dir}.")
     return PbrResult(output_dir=out_dir, zip_path=zip_path, paths=saved, mode=actual_mode, size=(w, h))

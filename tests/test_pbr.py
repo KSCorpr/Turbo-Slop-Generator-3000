@@ -34,24 +34,27 @@ def _synthetic_tileable_texture(size: int = 128) -> Image.Image:
 
 
 class PbrMathAndEngineTests(unittest.TestCase):
-    def test_analytical_generates_all_eight_maps_at_native_resolution(self):
+    def test_analytical_generates_exact_six_vray_maps_at_native_resolution(self):
         tex = _synthetic_tileable_texture(128)
         maps = pbr_engine.compute_pbr_maps(tex, seamless=True)
-        self.assertEqual(set(maps.keys()), set(pbr_engine.MAP_ORDER))
+        self.assertEqual(set(maps.keys()), {"color", "normal", "bump", "roughness", "specular", "reflection"})
+        self.assertNotIn("ao", maps)
         for key, img in maps.items():
             self.assertEqual(img.size, (128, 128), key)
         for rgb_key in ("color", "normal", "specular"):
             self.assertEqual(maps[rgb_key].mode, "RGB", rgb_key)
-        for gray_key in ("bump", "roughness", "reflection", "metallic", "ao"):
+        for gray_key in ("bump", "roughness", "reflection"):
             self.assertEqual(maps[gray_key].mode, "L", gray_key)
         # Tangent-space normal map Z channel must point outward (> 127)
         norm_arr = np.asarray(maps["normal"], dtype=np.float32)
         self.assertGreater(float(norm_arr[..., 2].mean()), 180.0)
 
-    def test_opengl_and_directx_flip_only_green_channel(self):
+    def test_opengl_and_directx_flip_only_green_channel_and_directx_is_default(self):
         tex = _synthetic_tileable_texture(96)
+        default_norm = np.asarray(pbr_engine.compute_pbr_maps(tex)["normal"], dtype=np.int16)
         gl = np.asarray(pbr_engine.compute_pbr_maps(tex, normal_format="opengl")["normal"], dtype=np.int16)
         dx = np.asarray(pbr_engine.compute_pbr_maps(tex, normal_format="directx")["normal"], dtype=np.int16)
+        self.assertTrue(np.array_equal(default_norm, dx))
         self.assertTrue(np.array_equal(gl[..., 0], dx[..., 0]))
         self.assertTrue(np.array_equal(gl[..., 2], dx[..., 2]))
         # Green channel flips around 127.5 (gl_g + dx_g == 255 +/- 1 rounding)
@@ -124,8 +127,8 @@ class PbrMathAndEngineTests(unittest.TestCase):
             float(np.asarray(stone_maps["reflection"]).mean()),
         )
         self.assertGreater(
-            float(np.asarray(metal_maps["metallic"]).mean()),
-            float(np.asarray(stone_maps["metallic"]).mean()),
+            float(np.asarray(metal_maps["specular"]).mean()),
+            float(np.asarray(stone_maps["specular"]).mean()),
         )
 
     def test_ai_hybrid_fusion_combines_ai_maps_with_native_resolution(self):
@@ -139,11 +142,11 @@ class PbrMathAndEngineTests(unittest.TestCase):
         maps = pbr_engine.compute_pbr_maps(tex, ai_maps=ai_maps, detail_preserve=0.6)
         self.assertEqual(maps["color"].size, (128, 128))
         self.assertEqual(maps["normal"].size, (128, 128))
-        self.assertGreater(float(np.asarray(maps["metallic"]).mean()), 150.0)
+        self.assertGreater(float(np.asarray(maps["reflection"]).mean()), 120.0)
         # High-frequency detail must survive fusion (non-uniform output)
         self.assertGreater(float(np.asarray(maps["color"], dtype=np.float32).std()), 2.0)
 
-    def test_generate_pbr_writes_pngs_and_zip_pack(self):
+    def test_generate_pbr_writes_six_pngs_and_zip_pack_without_ao(self):
         tex = _synthetic_tileable_texture(64)
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "outputs"
@@ -159,9 +162,10 @@ class PbrMathAndEngineTests(unittest.TestCase):
                     self.assertTrue(res.paths[key].is_file(), key)
                 with zipfile.ZipFile(res.zip_path) as zf:
                     names = set(zf.namelist())
-                    self.assertEqual(len(names), len(pbr_engine.MAP_ORDER))
+                    self.assertEqual(len(names), 6)
                     for key in pbr_engine.MAP_ORDER:
                         self.assertIn(f"brick_wall_{key}.png", names)
+                    self.assertNotIn("brick_wall_ao.png", names)
 
     def test_ai_mode_raises_helpful_error_when_not_installed(self):
         tex = _synthetic_tileable_texture(32)
@@ -181,12 +185,13 @@ class PbrIntegrationTests(unittest.TestCase):
         self.assertIn("engine_pbr", inv_keys)
         self.assertIn("pbr_models", inv_keys)
 
-    def test_pbr_tab_builds_cleanly_with_zero_accordions(self):
+    def test_pbr_tab_builds_cleanly_with_zero_accordions_and_directx_default(self):
         with gr.Blocks() as demo:
             pbr_tab.build_pbr_tab()
         accordions = [b for b in demo.blocks.values() if isinstance(b, gr.Accordion)]
         self.assertEqual(accordions, [])
-        elem_ids = {getattr(b, "elem_id", None) for b in demo.blocks.values()}
+        by_id = {getattr(b, "elem_id", None): b for b in demo.blocks.values()}
+        self.assertEqual(by_id["pbr-normal-format"].value, "directx")
         for expected_id in (
             "pbr-mode",
             "pbr-source",
@@ -198,9 +203,9 @@ class PbrIntegrationTests(unittest.TestCase):
             "pbr-out-reflection",
             "pbr-zip",
         ):
-            self.assertIn(expected_id, elem_ids)
+            self.assertIn(expected_id, by_id)
 
-    def test_generate_pbr_stream_returns_paths_with_original_filename_prefix(self):
+    def test_generate_pbr_stream_returns_paths_with_original_filename_prefix_and_glossiness(self):
         tex = _synthetic_tileable_texture(64)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -225,9 +230,9 @@ class PbrIntegrationTests(unittest.TestCase):
                         1.0,
                         1.0,
                         True,
-                        "opengl",
+                        "directx",
                         False,
-                        False,
+                        True,
                     )
                 )
             self.assertTrue(updates)
@@ -239,7 +244,7 @@ class PbrIntegrationTests(unittest.TestCase):
                 ("color", c_path),
                 ("normal", n_path),
                 ("bump", b_path),
-                ("roughness", r_path),
+                ("glossiness", r_path),
                 ("specular", s_path),
                 ("reflection", refl_path),
             ):
@@ -250,8 +255,11 @@ class PbrIntegrationTests(unittest.TestCase):
             self.assertTrue(zp.is_file())
             self.assertTrue(zp.name.startswith("terracotta_roof_pbr_"))
             with zipfile.ZipFile(zp) as zf:
-                self.assertIn("terracotta_roof_color.png", zf.namelist())
-                self.assertIn("terracotta_roof_ao.png", zf.namelist())
+                names = set(zf.namelist())
+                self.assertEqual(len(names), 6)
+                self.assertIn("terracotta_roof_color.png", names)
+                self.assertIn("terracotta_roof_glossiness.png", names)
+                self.assertNotIn("terracotta_roof_ao.png", names)
 
 
 if __name__ == "__main__":

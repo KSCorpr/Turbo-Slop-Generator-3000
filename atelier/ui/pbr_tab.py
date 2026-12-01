@@ -102,10 +102,10 @@ def build_pbr_tab() -> None:
     default_preset = artifacts.PRESETS["balanced"]
     with gr.Tab("🧱 PBR Maps", id="pbr"):
         gr.Markdown(
-            "### PBR Material Map Generator\n"
-            "Extract **Color (Albedo)**, **Normal**, **Bump (Height)**, **Roughness**, "
-            "**Specular**, and **Reflection** maps (plus **Metallic** & **AO** in the ZIP pack) "
-            "from any texture. **Fast analytical** works instantly at full native resolution "
+            "### PBR Material Map Generator (3ds Max / V-Ray ready)\n"
+            "Extract **Color (Diffuse)**, **Normal** (DirectX `-Y` by default for 3ds Max / V-Ray), "
+            "**Bump (Height)**, **Roughness** (or V-Ray **Glossiness**), **Specular**, and **Reflection** "
+            "maps from any texture. **Fast analytical** works instantly at full native resolution "
             "(2K / 4K / 8K, 0 download); optional **AI PBR** uses public Marigold IID + Normals "
             "fused with full-res micro-detail."
         )
@@ -152,10 +152,10 @@ def build_pbr_tab() -> None:
                     )
                     normal_format = gr.Radio(
                         [
+                            ("DirectX (-Y · 3ds Max / V-Ray / Unreal)", "directx"),
                             ("OpenGL (+Y · Blender / Godot)", "opengl"),
-                            ("DirectX (-Y · Unreal / Unity)", "directx"),
                         ],
-                        value="opengl",
+                        value="directx",
                         label="Normal convention",
                         elem_id="pbr-normal-format",
                         scale=2,
@@ -175,7 +175,7 @@ def build_pbr_tab() -> None:
                         )
                         invert_roughness = gr.Checkbox(
                             value=default_preset.invert_roughness,
-                            label="Invert Roughness (Glossiness)",
+                            label="Invert Roughness (V-Ray Glossiness)",
                             elem_id="pbr-invert-roughness",
                         )
                     with gr.Row():
@@ -233,7 +233,7 @@ def build_pbr_tab() -> None:
             with gr.Column(scale=5):
                 with gr.Row():
                     out_color = gr.Image(
-                        label="Color (Albedo)",
+                        label="Color (Diffuse)",
                         height=230,
                         format="png",
                         buttons=widgets.IMAGE_BUTTONS,
@@ -255,7 +255,7 @@ def build_pbr_tab() -> None:
                     )
                 with gr.Row():
                     out_roughness = gr.Image(
-                        label="Roughness",
+                        label="Roughness / Glossiness",
                         height=230,
                         format="png",
                         buttons=widgets.IMAGE_BUTTONS,
@@ -276,7 +276,7 @@ def build_pbr_tab() -> None:
                         elem_id="pbr-out-reflection",
                     )
                 zip_out = gr.File(
-                    label="Complete PBR pack (.zip — includes Color, Normal, Bump, Roughness, Specular, Reflection, Metallic & AO)",
+                    label="Complete PBR pack (.zip — Color, Normal, Bump, Roughness/Glossiness, Specular & Reflection)",
                     elem_id="pbr-zip",
                 )
                 log = gr.Textbox(
