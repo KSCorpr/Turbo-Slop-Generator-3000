@@ -121,12 +121,13 @@ class KandinskySRTests(unittest.TestCase):
         job = LocalJob()
         with patch.object(kandinsky_sr, "JOB", job), \
              patch.object(job, "run", side_effect=fake_run), \
-             patch.object(kandinsky_sr.sdcpp, "unique_output", return_value=output):
+             patch.object(kandinsky_sr.sdcpp, "unique_output", wraps=kandinsky_sr.sdcpp.unique_output) as uo:
             result = kandinsky_sr.upscale(
                 self.source, 4, 6, overlap=0.3, dtype="fp16", memory_mode="sequential", log=lambda _: None
             )
-        self.assertEqual(result, output)
-        self.assertTrue(output.is_file())
+        uo.assert_called_once_with("photo_kandinsky-sr2-x4", "png")
+        self.assertTrue(result.is_file())
+        self.assertTrue(result.name.startswith("photo_kandinsky-sr2-x4-"))
 
         # Validation guards
         for bad in (

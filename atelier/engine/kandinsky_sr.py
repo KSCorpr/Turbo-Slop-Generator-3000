@@ -41,6 +41,14 @@ def target_size(size: tuple[int, int], scale: int) -> tuple[int, int]:
     return width, height
 
 
+def _safe_prefix(stem: str) -> str:
+    parts = [ch if (ch.isalnum() or ch in "-_") else "_" for ch in (stem or "")]
+    cleaned = "".join(parts)
+    while "__" in cleaned:
+        cleaned = cleaned.replace("__", "_")
+    return cleaned.strip("_-") or "image"
+
+
 def upscale(
     source,
     scale: int = 4,
@@ -62,7 +70,7 @@ def upscale(
     expected = target_size((width, height), scale)
     if not artifacts.ready():
         raise RuntimeError("Install / repair Kandinsky ImageSR 2.0 from Models or this tab first.")
-    output = sdcpp.unique_output("kandinsky-sr2", "png")
+    output = sdcpp.unique_output(f"{_safe_prefix(path.stem)}_kandinsky-sr2-x{scale}", "png")
     settings.TMP_DIR.mkdir(parents=True, exist_ok=True)
     env = settings.child_env(settings.generation_gpu_index(settings.load_prefs()))
     # Inference must run strictly offline using only downloaded files.
