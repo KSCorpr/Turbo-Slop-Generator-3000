@@ -452,10 +452,40 @@ def install_vsr2():
     print("Kandinsky 6.0 VSR 2.0 installed. Use Tools & 3D → Kandinsky VSR 2.0.", flush=True)
 
 
+def install_pbr():
+    from atelier import pbr
+    target = addons.root("pbr")
+    target.mkdir(parents=True, exist_ok=True)
+    marker = target / "installed.json"
+    marker.unlink(missing_ok=True)
+    py = environment("pbr")
+    constraints = target / "constraints.txt"
+    if platform.system() == "Darwin":
+        pip(py, "torch", "torchvision")
+        constraints.write_text("", encoding="utf-8")
+    else:
+        constraints.write_text("torch==2.7.1+cu126\ntorchvision==0.22.1+cu126\n", encoding="utf-8")
+        print("Downloading & installing PyTorch CUDA 12.6 (~2.7 GB, this may take a few minutes)...", flush=True)
+        pip(py, "torch==2.7.1+cu126", "torchvision==0.22.1+cu126",
+            "--index-url", "https://download.pytorch.org/whl/cu126")
+    req_args = ["-c", constraints] if constraints.read_text(encoding="utf-8").strip() else []
+    pip(py, *req_args, pbr.DIFFUSERS_SPEC, "transformers>=4.45,<5",
+        "accelerate>=1.0,<2", "safetensors>=0.5,<0.8", "huggingface_hub>=0.26,<1",
+        "numpy>=1.26,<3", "Pillow>=10.2,<13")
+    wrapper = ROOT / "scripts/tools/run_pbr.py"
+    run(py, wrapper, "--addon-root", target, "--probe")
+    pbr.download_models()
+    marker.write_text(json.dumps({
+        "iid_revision": pbr.IID_REVISION,
+        "normals_revision": pbr.NORMALS_REVISION,
+    }), encoding="utf-8")
+    print("AI PBR (Marigold IID + Normals) installed. Use Tools & 3D → PBR Maps.", flush=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("tool", choices=[
-        "seedvr2", "seedvr2-convrot", "vosr", "steppe", "kandinsky-sr", "vsr2", "comfyui-backend", "splat",
+        "seedvr2", "seedvr2-convrot", "vosr", "steppe", "kandinsky-sr", "vsr2", "pbr", "comfyui-backend", "splat",
     ])
     parser.add_argument("--precision", choices=["int8", "w4a8"], default="w4a8")
     parser.add_argument("--variant", default="200m-1step")
@@ -470,6 +500,7 @@ def main(argv=None):
      "steppe": lambda: install_steppe(args.variant),
      "kandinsky-sr": install_kandinsky_sr,
      "vsr2": install_vsr2,
+     "pbr": install_pbr,
      "comfyui-backend": install_comfyui_backend,
      "seedvr2-convrot": lambda: install_seed_convrot(args.precision)}[args.tool]()
 

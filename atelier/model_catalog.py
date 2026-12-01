@@ -75,6 +75,9 @@ def packages(prefs=None):
                 "Distilled 2-step rectified-flow super-resolution (×2 / ×2.25 / ×4) via Diffusers >= 0.42 "
                 "Kandinsky6SRPipeline. Preserves audio and supports sequential offload for 11–12 GB GPUs "
                 "(~17.45 GB of pinned weights)."),
+        Package("addon:pbr", "PBR Maps AI · Marigold IID + Normals", "Toolkit",
+                "Optional AI PBR decomposition (de-lit Albedo, Roughness, Metallic, Normals) via public "
+                "Marigold FP16 pipelines (~4.31 GB deduplicated). Fast analytical PBR works without installing this."),
         Package("addon:comfyui-backend", "ComfyUI backend · local inference server", "Toolkit",
                 "Managed isolated ComfyUI + ComfyUI-GGUF runtime for Settings → Generation backend. "
                 "Keeps models cached in RAM/VRAM between runs and shares Turbo-Slop's models/ folder."),
@@ -163,6 +166,9 @@ def ready(key, variant=None):
     if key == "addon:vsr2":
         from . import vsr2
         return vsr2.ready()
+    if key == "addon:pbr":
+        from . import pbr
+        return pbr.ready()
     if key == "addon:comfyui-backend":
         from .engine import comfy_backend
         return comfy_backend.is_managed_installed()

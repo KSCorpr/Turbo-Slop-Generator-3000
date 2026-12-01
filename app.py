@@ -235,6 +235,7 @@ from atelier.ui.media_tabs import build_seedvr2_tab, build_splat_tab
 from atelier.ui.kandinsky_sr_tab import build_kandinsky_sr_tab
 from atelier.ui.vsr2_tab import build_vsr2_tab
 from atelier.ui.vintage_restore_tab import build_vintage_restore_tab
+from atelier.ui.pbr_tab import build_pbr_tab
 from atelier.ui.vosr_tab import build_vosr_tab
 from atelier.ui.image_splats_tab import build_image_splats_tab
 
@@ -352,6 +353,7 @@ def build_app() -> gr.Blocks:
                                       prompt_boxes=prompt_boxes,
                                       generation_tabs=generation_tabs)
                     build_vintage_restore_tab()
+                    build_pbr_tab()
                     build_outpaint_tab(pending_outpaint=pending_outpaint,
                                        tabs=tabs, parent_tabs=tool_tabs)
                     build_png_style_tab()

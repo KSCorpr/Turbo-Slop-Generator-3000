@@ -153,6 +153,13 @@ def items(prefs: dict | None = None) -> list[Item]:
     out.append(Item("vsr2_models", "Kandinsky 6.0 VSR 2.0 weights (~17.45 GB)", "Models",
                     [addons.root("vsr2") / "models"],
                     note="Latent upscaler + 2-step DiT + K-VAE for video & image upscaling."))
+    out.append(Item("engine_pbr", "PBR Maps AI runtime", "Engines",
+                    [addons.root("pbr") / part for part in
+                     (".venv", "installed.json", "constraints.txt")],
+                    note="Reinstallable: Models or Tools & 3D → PBR Maps."))
+    out.append(Item("pbr_models", "PBR Maps AI weights (~4.31 GB · Marigold IID + Normals)", "Models",
+                    [addons.root("pbr") / "models"],
+                    note="FP16 Albedo/Roughness/Metallic + Normals weights (shared VAE & text encoder)."))
     out.append(Item("engine_comfyui_backend", "ComfyUI backend runtime (+ ComfyUI-GGUF)", "Engines",
                     [addons.root("comfyui-backend") / part for part in
                      (".venv", "source", "installed.json", "constraints.txt")],
