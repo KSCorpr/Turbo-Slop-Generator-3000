@@ -10,7 +10,7 @@ import gradio as gr
 
 from atelier import benchmark, downloader, hardware, registry, sampling, settings, system_profile
 from atelier.engine import generate, sdcpp
-from atelier.ui import generate_tab, outpaint_tab
+from atelier.ui import generate_tab
 
 
 MODEL = "krea2-realism"
@@ -166,8 +166,6 @@ class KreaRealismTests(unittest.TestCase):
             benchmark._one_run(MODEL, {}, self.model.defaults, None)
         self.assertEqual(run.call_args.kwargs["steps"], 6)
         self.assertEqual(run.call_args.kwargs["schedule"], "simple")
-        self.assertEqual(outpaint_tab._defaults(MODEL)["schedule"], "simple")
-        self.assertEqual(outpaint_tab._defaults(MODEL)["steps"], 6)
         self.assertEqual(sampling.level("schedule", "simple", "krea2_realism"), sampling.BEST)
         self.assertNotEqual(sampling.level("schedule", "auto", "krea2_realism"), sampling.BEST)
         self.assertIn("6 steps", sampling.rationale("krea2_realism"))

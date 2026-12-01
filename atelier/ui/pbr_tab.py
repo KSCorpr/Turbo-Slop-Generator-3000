@@ -26,6 +26,77 @@ def _apply_preset(preset_key: str):
     )
 
 
+def generate_pbr_stream(
+    img,
+    engine_mode,
+    delight,
+    bump_c,
+    norm_s,
+    detail_p,
+    rough_b,
+    rough_c,
+    metal_b,
+    spec_s,
+    refl_s,
+    is_seamless,
+    norm_fmt,
+    inv_bump,
+    inv_rough,
+):
+    if not img:
+        raise gr.Error("Load a texture image first.")
+    holder: dict[str, pbr_engine.PbrResult] = {}
+
+    def _run(logger):
+        res = pbr_engine.generate_pbr(
+            img,
+            mode=engine_mode,
+            delight_strength=float(delight),
+            bump_contrast=float(bump_c),
+            normal_strength=float(norm_s),
+            detail_preserve=float(detail_p),
+            roughness_bias=float(rough_b),
+            roughness_contrast=float(rough_c),
+            metallic_bias=float(metal_b),
+            specular_strength=float(spec_s),
+            reflection_strength=float(refl_s),
+            seamless=bool(is_seamless),
+            normal_format=str(norm_fmt),
+            invert_bump=bool(inv_bump),
+            invert_roughness=bool(inv_rough),
+            log=logger,
+        )
+        holder["res"] = res
+        return res.zip_path
+
+    for st, done_path, lines in stream_task(_run):
+        res = holder.get("res") if done_path else None
+        if res is not None:
+            yield (
+                st,
+                str(res.paths["color"]),
+                str(res.paths["normal"]),
+                str(res.paths["bump"]),
+                str(res.paths["roughness"]),
+                str(res.paths["specular"]),
+                str(res.paths["reflection"]),
+                str(res.zip_path),
+                lines,
+            )
+        else:
+            yield (
+                st,
+                gr.update(),
+                gr.update(),
+                gr.update(),
+                gr.update(),
+                gr.update(),
+                gr.update(),
+                gr.update(),
+                lines,
+            )
+
+
 def build_pbr_tab() -> None:
     """Build the flat (0-accordion) PBR Maps tab under Tools & 3D."""
     default_preset = artifacts.PRESETS["balanced"]
@@ -66,7 +137,7 @@ def build_pbr_tab() -> None:
             with gr.Column(scale=3):
                 source = gr.Image(
                     label="Source texture",
-                    type="pil",
+                    type="filepath",
                     height=300,
                     buttons=widgets.IMAGE_BUTTONS,
                     elem_id="pbr-source",
@@ -248,72 +319,8 @@ def build_pbr_tab() -> None:
             **widgets.GPU_QUEUE,
         )
 
-        def _generate(
-            img,
-            engine_mode,
-            delight,
-            bump_c,
-            norm_s,
-            detail_p,
-            rough_b,
-            rough_c,
-            metal_b,
-            spec_s,
-            refl_s,
-            is_seamless,
-            norm_fmt,
-            inv_bump,
-            inv_rough,
-        ):
-            if img is None:
-                raise gr.Error("Load a texture image first.")
-            for st, res, lines in stream_task(
-                lambda logger: pbr_engine.generate_pbr(
-                    img,
-                    mode=engine_mode,
-                    delight_strength=float(delight),
-                    bump_contrast=float(bump_c),
-                    normal_strength=float(norm_s),
-                    detail_preserve=float(detail_p),
-                    roughness_bias=float(rough_b),
-                    roughness_contrast=float(rough_c),
-                    metallic_bias=float(metal_b),
-                    specular_strength=float(spec_s),
-                    reflection_strength=float(refl_s),
-                    seamless=bool(is_seamless),
-                    normal_format=str(norm_fmt),
-                    invert_bump=bool(inv_bump),
-                    invert_roughness=bool(inv_rough),
-                    log=logger,
-                )
-            ):
-                if res is not None:
-                    yield (
-                        st,
-                        str(res.paths["color"]),
-                        str(res.paths["normal"]),
-                        str(res.paths["bump"]),
-                        str(res.paths["roughness"]),
-                        str(res.paths["specular"]),
-                        str(res.paths["reflection"]),
-                        str(res.zip_path),
-                        lines,
-                    )
-                else:
-                    yield (
-                        st,
-                        gr.update(),
-                        gr.update(),
-                        gr.update(),
-                        gr.update(),
-                        gr.update(),
-                        gr.update(),
-                        gr.update(),
-                        lines,
-                    )
-
         evt = run.click(
-            _generate,
+            generate_pbr_stream,
             inputs=[
                 source,
                 mode,

@@ -132,13 +132,6 @@ def items(prefs: dict | None = None) -> list[Item]:
                         note="Reinstallable: SeedVR2 → Install / repair."))
 
     # --- Modèles du catalogue ---------------------------------------------
-    out.append(Item("engine_vosr", "VOSR 2.0 runtime", "Engines",
-                    [addons.root("vosr") / part for part in
-                     (".venv", "source", "installed.json", "constraints.txt")],
-                    note="Reinstallable: Models → VOSR 2.0 → Install / repair."))
-    out.append(Item("vosr_models", "VOSR 2.0 weights (~6.97 GB)", "Models",
-                    [addons.root("vosr") / "models"],
-                    note="DiT, DINOv2 and dedicated Qwen 2D VAE; one shared bundle for all VOSR controls."))
     out.append(Item("engine_kandinsky_sr", "Kandinsky ImageSR 2.0 runtime", "Engines",
                     [addons.root("kandinsky-sr") / part for part in
                      (".venv", "source", "installed.json", "constraints.txt")],
@@ -146,13 +139,6 @@ def items(prefs: dict | None = None) -> list[Item]:
     out.append(Item("kandinsky_sr_models", "Kandinsky ImageSR 2.0 weights (~10.42 GB)", "Models",
                     [addons.root("kandinsky-sr") / "models"],
                     note="5B baked Kandinsky 5 transformer + FLUX.1-schnell VAE (MIT + Apache-2.0)."))
-    out.append(Item("engine_vsr2", "Kandinsky VSR 2.0 runtime", "Engines",
-                    [addons.root("vsr2") / part for part in
-                     (".venv", "installed.json", "constraints.txt")],
-                    note="Reinstallable: Models or Tools & 3D → Kandinsky VSR 2.0."))
-    out.append(Item("vsr2_models", "Kandinsky 6.0 VSR 2.0 weights (~17.45 GB)", "Models",
-                    [addons.root("vsr2") / "models"],
-                    note="Latent upscaler + 2-step DiT + K-VAE for video & image upscaling."))
     out.append(Item("engine_pbr", "PBR Maps AI runtime", "Engines",
                     [addons.root("pbr") / part for part in
                      (".venv", "installed.json", "constraints.txt")],
@@ -164,12 +150,6 @@ def items(prefs: dict | None = None) -> list[Item]:
                     [addons.root("comfyui-backend") / part for part in
                      (".venv", "source", "installed.json", "constraints.txt")],
                     note="Reinstallable: Settings → Generation backend → ComfyUI → Install / update."))
-    from . import image_splats
-    out.append(Item("engine_image_splats", "TripoSplat runtime", "Engines",
-                    [image_splats.root()], note="Isolated runtime. Weights are listed separately."))
-    out.append(Item("image_splats_triposplat", "TripoSplat weights and encoders", "Models",
-                    [settings.model_repo_dir("VAST-AI/TripoSplat")],
-                    note="Reinstall from Models or Tools & 3D."))
     folder = addons.root("sam2")
     out.append(Item("engine_sam2", "SAM 2.1 runtime", "Engines",
                     [folder / part for part in (".venv", "source", "installed.json", "constraints.txt")],
@@ -247,9 +227,15 @@ def items(prefs: dict | None = None) -> list[Item]:
         ("zimage_native", "Z-Image native weights / VAE", settings.model_repo_dir("Comfy-Org/z_image_turbo")),
         ("zimage_encoder", "Z-Image text encoder", settings.model_repo_dir("unsloth/Qwen3-4B-Instruct-2507-GGUF")),
         ("taef1", "Z-Image tiny autoencoder", settings.model_repo_dir("madebyollin/taef1")),
+        ("triposplat", "TripoSplat weights and encoders", settings.model_repo_dir("VAST-AI/TripoSplat")),
         ("adetailer", "ADetailer detectors", settings.MODELS_DIR / "adetailer"),
     ] + [(name, label, settings.ROOT / "tools_repo" / name) for name, label in (
         ("upscale", "SDXL creative upscale (including custom checkpoints)"),
+        ("vosr", "VOSR 2.0 restoration runtime & weights"),
+        ("vsr2", "Kandinsky VSR 2.0 runtime & weights"),
+        ("steppe", "Steppe-Wan2.1 runtime & weights"),
+        ("splat", "Capture splats (COLMAP + Brush)"),
+        ("image-splats", "Image splats (TripoSplat runtime)"),
         ("enhance", "Prompt improver"), ("face", "Face restoration"),
         ("clip", "CLIP layer naming"), ("qwen-layered", "Qwen-Image-Layered"),
         ("svg", "SVG tracing / LayerTracer"), ("hivg", "HiVG"), ("omnisvg", "OmniSVG"))]

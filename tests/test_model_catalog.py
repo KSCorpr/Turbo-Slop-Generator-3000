@@ -89,9 +89,9 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue({'tool:depth','tool:bg','tool:sam','tool:describe','tool:upscalers','tool:modern','seed:classic','seed:convrot',
                          '3d:trellis','3d:pixal'}.issubset(ids))
         self.assertTrue({'addon:'+name for name in addons.ADDON_NAMES
-                         if not name.startswith('seedvr2') and name not in {'image-splats','svg','hivg','omnisvg','qwen-layered'}}.issubset(ids))
-        self.assertIn('splat:triposplat', ids)
-        self.assertTrue({'video:ltx', 'splat:idol', 'splat:idol-turbo'}.isdisjoint(ids))
+                         if not name.startswith('seedvr2')}.issubset(ids))
+        self.assertTrue({'video:ltx', 'splat:idol', 'splat:idol-turbo', 'splat:triposplat',
+                         'addon:vosr', 'addon:vsr2', 'addon:steppe', 'addon:splat'}.isdisjoint(ids))
         self.assertNotIn('Layers & SVG', model_catalog.CATEGORIES)
         self.assertEqual([p.id for p in packages if p.id == 'addon:sam2'], ['addon:sam2'])
 

@@ -200,6 +200,59 @@ class PbrIntegrationTests(unittest.TestCase):
         ):
             self.assertIn(expected_id, elem_ids)
 
+    def test_generate_pbr_stream_returns_paths_with_original_filename_prefix(self):
+        tex = _synthetic_tileable_texture(64)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "terracotta_roof.png"
+            tex.save(src)
+            out_dir = root / "outputs"
+            tmp_dir = root / "tmp"
+            with patch.object(settings, "OUTPUT_DIR", out_dir), \
+                 patch.object(settings, "TMP_DIR", tmp_dir), \
+                 patch.object(settings, "ensure_dirs", lambda: (out_dir.mkdir(parents=True, exist_ok=True), tmp_dir.mkdir(parents=True, exist_ok=True))):
+                updates = list(
+                    pbr_tab.generate_pbr_stream(
+                        str(src),
+                        "analytical",
+                        0.45,
+                        1.0,
+                        1.8,
+                        0.60,
+                        0.55,
+                        1.0,
+                        0.10,
+                        1.0,
+                        1.0,
+                        True,
+                        "opengl",
+                        False,
+                        False,
+                    )
+                )
+            self.assertTrue(updates)
+            final = updates[-1]
+            status_text, c_path, n_path, b_path, r_path, s_path, refl_path, z_path, log_text = final
+            self.assertEqual(status_text, "Completed.")
+            self.assertIn("Done in", log_text)
+            for suffix, path_str in (
+                ("color", c_path),
+                ("normal", n_path),
+                ("bump", b_path),
+                ("roughness", r_path),
+                ("specular", s_path),
+                ("reflection", refl_path),
+            ):
+                p = Path(path_str)
+                self.assertTrue(p.is_file(), suffix)
+                self.assertEqual(p.name, f"terracotta_roof_{suffix}.png")
+            zp = Path(z_path)
+            self.assertTrue(zp.is_file())
+            self.assertTrue(zp.name.startswith("terracotta_roof_pbr_"))
+            with zipfile.ZipFile(zp) as zf:
+                self.assertIn("terracotta_roof_color.png", zf.namelist())
+                self.assertIn("terracotta_roof_ao.png", zf.namelist())
+
 
 if __name__ == "__main__":
     unittest.main()

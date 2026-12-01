@@ -195,6 +195,41 @@ REMOVED_FEATURES = [
                "tests/test_torch_engine.py",
                "tests/fixtures/krea2_tensor_names.json"],
      "dirs": ["atelier/torchengine"]},
+    {"name": "Retired tools (Outpaint, Splats, VOSR 2.0, Kandinsky VSR, Steppe-Wan)",
+     "files": [
+         "atelier/engine/outpaint.py",
+         "atelier/ui/outpaint_tab.py",
+         "tests/test_outpaint_progress.py",
+         "atelier/image_splats.py",
+         "atelier/engine/image_splats.py",
+         "atelier/ui/image_splats_tab.py",
+         "scripts/setup_image_splats.py",
+         "scripts/tools/run_image_splats.py",
+         "tests/test_image_splats.py",
+         "tests/verify_image_splats_runtime.py",
+         "docs/image-splats.md",
+         "atelier/engine/splat.py",
+         "scripts/tools/run_colmap.py",
+         "tests/test_splat_install.py",
+         "atelier/vosr.py",
+         "atelier/engine/vosr.py",
+         "atelier/ui/vosr_tab.py",
+         "scripts/tools/run_vosr.py",
+         "tests/test_vosr.py",
+         "tests/verify_vosr_runtime.py",
+         "tests/fixtures/vosr_headers.json.gz",
+         "docs/vosr.md",
+         "atelier/vsr2.py",
+         "atelier/engine/vsr2.py",
+         "atelier/ui/vsr2_tab.py",
+         "scripts/tools/run_vsr2.py",
+         "tests/test_vsr2.py",
+         "atelier/steppe.py",
+         "atelier/engine/steppe.py",
+         "atelier/ui/steppe_tab.py",
+         "scripts/tools/run_steppe.py",
+     ],
+     "dirs": []},
 ]
 
 # Dossiers de données à NE JAMAIS toucher.
@@ -706,7 +741,7 @@ def clean_obsolete_artifacts(root: Path | None = None) -> int:
 
 def _expected_model_dirs() -> set[str]:
     """Model directories used by the current generation and tool catalog."""
-    from atelier import addons, h3_video, image_splats, registry, settings, taesd
+    from atelier import addons, h3_video, registry, settings, taesd
     prefs = settings.load_prefs()
     repos: set[str] = set()
     for m in registry.load_base_models(prefs):
@@ -717,7 +752,6 @@ def _expected_model_dirs() -> set[str]:
     for entry in registry.modern_upscaler_files():
         if isinstance(entry, dict) and entry.get("repo"):
             repos.add(entry["repo"])
-    repos.update(spec.repo for spec in image_splats.TRIPO)
     repos.update(spec.repo for spec in taesd.SPECS.values())
     # MiniMax H3 Video & HyperFlow Flash weights + learned 3D upscaler.
     for table in (h3_video.DIFFUSION_VARIANTS, h3_video.ENCODER_VARIANTS,

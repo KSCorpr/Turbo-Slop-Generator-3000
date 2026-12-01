@@ -221,23 +221,18 @@ from atelier.ui.convert_tab import build_convert_tab
 from atelier.ui.generate_tab import build_generative_tab
 from atelier.ui.library_tab import build_library_tab
 from atelier.ui.manage_tab import build_manage_tab
-from atelier.ui.outpaint_tab import build_outpaint_tab
 from atelier.ui.png_style_tab import build_png_style_tab
 from atelier.ui.h3_video_tab import build_h3_video_tab
-from atelier.ui.steppe_tab import build_steppe_tab
 from atelier.ui.settings_tab import build_settings_tab
 from atelier.ui.threed_tab import build_threed_tab
 from atelier.ui.theme import CSS, SHORTCUTS, theme
 from atelier.ui.history_tab import build_history_tab
 from atelier.ui.widgets import ImageHandoff
 from atelier.ui.toolkit_tab import build_toolkit_tab
-from atelier.ui.media_tabs import build_seedvr2_tab, build_splat_tab
+from atelier.ui.media_tabs import build_seedvr2_tab
 from atelier.ui.kandinsky_sr_tab import build_kandinsky_sr_tab
-from atelier.ui.vsr2_tab import build_vsr2_tab
 from atelier.ui.vintage_restore_tab import build_vintage_restore_tab
 from atelier.ui.pbr_tab import build_pbr_tab
-from atelier.ui.vosr_tab import build_vosr_tab
-from atelier.ui.image_splats_tab import build_image_splats_tab
 
 # Force le thème choisi (clair/sombre) quel que soit le réglage du navigateur/OS.
 def _head_for(mode: str) -> str:
@@ -316,8 +311,6 @@ def build_app() -> gr.Blocks:
         pending_toolkit = ImageHandoff()
         # Image en attente d'envoi vers l'onglet « Image → 3D » (chemin).
         pending_3d = ImageHandoff()
-        # Image en attente d'envoi vers l'onglet « Outpaint » (chemin).
-        pending_outpaint = ImageHandoff()
         # Champs « Prompt » des onglets de génération, indexés par modèle.
         # « 📝 Image → prompt » y écrit DIRECTEMENT : c'est le seul flux qui
         # remonte des Outils vers la génération, et il ne peut pas passer par
@@ -340,7 +333,7 @@ def build_app() -> gr.Blocks:
                     ):
                         prompt_boxes[model_id] = build_generative_tab(
                             model_id, label, pending_toolkit=pending_toolkit, tabs=tabs,
-                            pending_3d=pending_3d, pending_outpaint=pending_outpaint,
+                            pending_3d=pending_3d,
                             model_links=model_links)
 
             # « Outils » : tout ce qui part d'une image existante. Les envois
@@ -354,18 +347,11 @@ def build_app() -> gr.Blocks:
                                       generation_tabs=generation_tabs)
                     build_vintage_restore_tab()
                     build_pbr_tab()
-                    build_outpaint_tab(pending_outpaint=pending_outpaint,
-                                       tabs=tabs, parent_tabs=tool_tabs)
                     build_png_style_tab()
                     build_h3_video_tab()
                     build_threed_tab(pending_3d=pending_3d, tabs=tabs,
                                      parent_tabs=tool_tabs)
-                    build_image_splats_tab()
-                    build_splat_tab()
-                    build_vosr_tab()
                     build_kandinsky_sr_tab()
-                    build_vsr2_tab()
-                    build_steppe_tab()
                     build_seedvr2_tab()
 
             build_history_tab(tabs=tabs, generation_tabs=generation_tabs,

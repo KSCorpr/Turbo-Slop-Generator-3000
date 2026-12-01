@@ -48,7 +48,9 @@ class VintageRestoreTests(unittest.TestCase):
         tool_nav = next(c for c in tools_tab.children if isinstance(c, gr.Tabs) and c.elem_id == "tool-nav")
         tool_tab_ids = [t.id for t in tool_nav.children if isinstance(t, gr.Tab)]
         self.assertIn("vintage-restore", tool_tab_ids)
-        self.assertIn("vsr2", tool_tab_ids)
+        self.assertIn("pbr", tool_tab_ids)
+        for retired_id in ("outpaint", "image-splats", "splat-capture", "vosr", "vsr2", "steppe"):
+            self.assertNotIn(retired_id, tool_tab_ids)
 
         vr_tab = next(t for t in tool_nav.children if isinstance(t, gr.Tab) and t.id == "vintage-restore")
         self.assertIn("Vintage restore", vr_tab.label)

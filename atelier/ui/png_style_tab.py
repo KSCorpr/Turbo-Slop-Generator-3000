@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import queue
 import random
+import re
 import threading
 import time
 from pathlib import Path
@@ -20,8 +21,97 @@ from .. import registry, settings
 from ..engine import generate as gen_engine
 from ..engine import png_style as ps
 from ..i18n import t
-from . import widgets
-from .outpaint_tab import _cleanup_preview, _stream_outpaint
+from . import preview, widgets
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_BAR = re.compile(r"\|[#=>\-\s]*\|")
+
+
+def _stream_outpaint(messages, preview_path, steps, logs):
+    """Keep the UI responsive while sd.cpp emits segment logs."""
+    started = time.monotonic()
+    last_emit = 0.0
+    last_text = ""
+    version = 0
+    emitted_version = -1
+    next_frame = 0
+    next_check = 0.0
+    current = 0
+    segments = 0
+    phase = "Loading model / preparing reference"
+    step_re = re.compile(rf"(\d+)\s*/\s*{steps}\b.*(?:s/it|it/s)")
+    yield ("Preparing generation...", gr.update(value=None), "\n".join(logs))
+    done = False
+    while not done:
+        try:
+            first = messages.get(timeout=0.1)
+        except queue.Empty:
+            first = ""
+        batch = [first]
+        for _ in range(127):
+            if batch[-1] is None:
+                break
+            try:
+                batch.append(messages.get_nowait())
+            except queue.Empty:
+                break
+        for raw in batch:
+            if raw is None:
+                done = True
+                break
+            if not raw:
+                continue
+            line = _ANSI.sub("", raw).strip()
+            match = step_re.search(line)
+            if match:
+                current = max(current, min(steps, int(match[1])))
+                phase = "Generating"
+            if "generating image:" in line:
+                phase = "Generating"
+            segment = re.search(r"using (\d+) segments", line)
+            if segment:
+                segments = int(segment[1])
+                logs.append(f"[memory] Processing in {segments} segments; "
+                            "moving weights between RAM and GPU costs time.")
+                version += 1
+            important = bool(re.search(r"\[(?:E|W|ERROR|WARNING)\]|failed|error", line, re.I))
+            noisy = (line.startswith("[V]") or _BAR.search(line)
+                     or "loading tensors completed" in line)
+            if important or not noisy:
+                logs.append(line)
+                version += 1
+            if len(logs) > 400:
+                del logs[:-400]
+        now = time.monotonic()
+        memory = f" · {segments} segments" if segments else ""
+        text = (f"Step {current}/{steps}" if current else phase) + memory
+        text += f" · {int(now - started)} s elapsed"
+        if done or now >= next_check:
+            next_check = now + 0.05
+            for index, frame in preview.step_frames(preview_path, next_frame):
+                next_frame = index + 1
+                last_emit = time.monotonic()
+                emitted_version = version
+                last_text = text
+                yield (text, gr.update(value=frame), "\n".join(logs))
+        if done:
+            if text != last_text or version != emitted_version:
+                yield (text, gr.update(), "\n".join(logs))
+            break
+        if ((text != last_text and now - last_emit >= 0.25)
+                or (version != emitted_version and now - last_emit >= 1)):
+            last_emit = now
+            emitted_version = version
+            last_text = text
+            yield (text, gr.update(), "\n".join(logs))
+
+
+def _cleanup_preview(template):
+    for path in template.parent.glob(template.name.replace("%03d", "*")):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 _BACKDROPS: dict[str, tuple[int, int, int]] = {

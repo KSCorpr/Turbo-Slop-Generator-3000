@@ -586,6 +586,9 @@ def generate_pbr(
             name_prefix = src_path.stem or "texture"
         pil_img = Image.open(src_path).convert("RGB")
     else:
+        orig_name = getattr(image, "filename", "") or ""
+        if orig_name and (not name_prefix or name_prefix == "texture"):
+            name_prefix = Path(orig_name).stem or "texture"
         pil_img = image.convert("RGB")
 
     safe_prefix = "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in (name_prefix or "texture")).strip("_") or "texture"

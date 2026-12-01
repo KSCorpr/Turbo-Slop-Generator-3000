@@ -16,7 +16,7 @@ class MediaEnvironmentTests(unittest.TestCase):
         project = Path(temporary.name) / "Turbo Slop"
         self.enterContext(patch.object(setup_media.settings, "ROOT", project))
         self.enterContext(patch.dict(sys.modules, {"uv": object()}))
-        self.py = setup_media.addons.python("vosr")
+        self.py = setup_media.addons.python("pbr")
         self.venv = self.py.parents[1]
         self.config = self.venv / "pyvenv.cfg"
         self.py.parent.mkdir(parents=True)
@@ -37,7 +37,7 @@ class MediaEnvironmentTests(unittest.TestCase):
         with patch.object(setup_media, "_probe_environment",
                           return_value=subprocess.CompletedProcess([], 0)) as probe, \
              patch.object(setup_media, "run") as run:
-            self.assertEqual(setup_media.environment("vosr"), self.py)
+            self.assertEqual(setup_media.environment("pbr"), self.py)
         probe.assert_called_once_with(self.py)
         run.assert_not_called()
 
@@ -46,7 +46,7 @@ class MediaEnvironmentTests(unittest.TestCase):
             subprocess.CompletedProcess([], 2, stderr="No virtual environment found"),
             subprocess.CompletedProcess([], 0),
         ]) as probe, patch.object(setup_media, "run", side_effect=self.create_venv) as run:
-            self.assertEqual(setup_media.environment("vosr"), self.py)
+            self.assertEqual(setup_media.environment("pbr"), self.py)
         run.assert_called_once()
         self.assertEqual(probe.call_count, 2)
         for call in probe.call_args_list:
@@ -59,7 +59,7 @@ class MediaEnvironmentTests(unittest.TestCase):
                           return_value=subprocess.CompletedProcess([], 2, stderr="Missing base Python")) as probe, \
              patch.object(setup_media, "run", side_effect=self.create_venv):
             with self.assertRaisesRegex(RuntimeError, "Missing base Python"):
-                setup_media.environment("vosr")
+                setup_media.environment("pbr")
         probe.assert_called_once_with(self.py)
 
 

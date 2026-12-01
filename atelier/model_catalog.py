@@ -58,23 +58,10 @@ def packages(prefs=None):
                                    "Optional 1.56 GB realism LoRA by RudySen (Krea2-realism-V2). Reuses Krea 2 Turbo weights. "
                                    "After installation, select Realism V2 LoRA (8 steps) in Images → Krea 2 Turbo.")] + [Package("tool:"+key,name,"Toolkit",note) for key,name,note in toolkit] + [
         Package("addon:sam2","SAM 2.1 small","Toolkit","Click-to-cutout segmentation (~184 MB checkpoint)."),
-        Package("addon:vosr", "VOSR 2.0 · image restoration", "Toolkit",
-                "One-step ×1 / ×2 / ×4 restoration. Isolated CUDA 12.6 runtime; "
-                "6.97 GB of pinned DiT, DINOv2 and dedicated Qwen 2D VAE weights. "
-                "FP16, tiled inference and stage offload by default; no ComfyUI server."),
-        Package("addon:steppe", "Steppe-Wan2.1 · latent upscaler", "Toolkit",
-                "Generative latent upscaler by TensorForger (MIT) on Wan 2.1 VAE latents: "
-                "×2 / ×4 still images and 2× resolution + 2× FPS video interpolation in 1 step. "
-                "Isolated CUDA 12.6 runtime + 508 MB Wan 2.1 VAE + selected checkpoint.",
-                tuple((lbl, key) for key, (_, lbl) in _steppe_variants())),
         Package("addon:kandinsky-sr", "Kandinsky ImageSR 2.0 · 1-step upscaler", "Toolkit",
                 "Prompt-free 5B one-step diffusion upscaler (×2 / ×4) by Kandinsky Lab (MIT + Apache-2.0 FLUX.1 VAE). "
                 "1024 px Hanning-blended tiles with calibrated creativity 0–8 and automatic sequential offload "
                 "for 11–12 GB GPUs. Isolated Diffusers 0.41+ runtime + 10.42 GB of pinned weights."),
-        Package("addon:vsr2", "Kandinsky 6.0 VSR 2.0 · video & image upscaler", "Video & 3D",
-                "Distilled 2-step rectified-flow super-resolution (×2 / ×2.25 / ×4) via Diffusers >= 0.42 "
-                "Kandinsky6SRPipeline. Preserves audio and supports sequential offload for 11–12 GB GPUs "
-                "(~17.45 GB of pinned weights)."),
         Package("addon:pbr", "PBR Maps AI · Marigold IID + Normals", "Toolkit",
                 "Optional AI PBR decomposition (de-lit Albedo, Roughness, Metallic, Normals) via public "
                 "Marigold FP16 pipelines (~4.31 GB deduplicated). Fast analytical PBR works without installing this."),
@@ -92,15 +79,7 @@ def packages(prefs=None):
         Package("3d:trellis","TRELLIS.2","Video & 3D","3D engine and selected weight set; decoders/DINO are reused by Pixal3D.",(("Q4","q4"),("Q8","q8"),("F16","f16"))),
         Package("3d:pixal","Pixal3D","Video & 3D","3D engine, selected Pixal3D flows and required TRELLIS shared components.",
                 tuple((f"{v.upper()} · {r}",f"{v}:{r}") for v in ("q4","q8","f16") for r in (512,1024))),
-        Package("addon:splat","Gaussian splats · Brush","Video & 3D","Brush runtime only; no pretrained model weights."),
-        Package("splat:triposplat", "TripoSplat · image to splats", "Video & 3D",
-                "Single image to 32k–262k Gaussian splats, PLY + SPLAT. MIT. ~3.78 GB of selected weights; no unused 3D encoder download."),
     ]
-
-
-def _steppe_variants():
-    from . import steppe
-    return steppe.MODELS.items()
 
 
 def _h3_video_variants():
@@ -151,21 +130,9 @@ def ready(key, variant=None):
             entries = registry.modern_upscaler_files() if name == "modern" else registry.upscaler_config().get("files",[])
             return bool(entries) and all((registry.upscalers_dir() / (e['file'] if isinstance(e,dict) else e)).is_file() for e in entries)
         return bool(getattr(tools,name+"_is_installed")())
-    if key.startswith("splat:"):
-        from . import image_splats
-        return image_splats.ready(key[6:])
-    if key == "addon:vosr":
-        from . import vosr
-        return vosr.ready()
-    if key == "addon:steppe":
-        from . import steppe
-        return steppe.ready(variant)
     if key == "addon:kandinsky-sr":
         from . import kandinsky_sr
         return kandinsky_sr.ready()
-    if key == "addon:vsr2":
-        from . import vsr2
-        return vsr2.ready()
     if key == "addon:pbr":
         from . import pbr
         return pbr.ready()
@@ -235,8 +202,6 @@ def install(key, variant=None, log=print):
         elif key == "video:minimax-h3":
             from . import h3_video
             h3_video.download_pack(diffusion_key=variant, log=log)
-        elif key == "addon:steppe":
-            command=["setup_media.py", "steppe", "--variant", variant]
         elif key.startswith("tool:"):
             name=key[5:]
             if name in {"modern","upscalers"}:
@@ -253,8 +218,6 @@ def install(key, variant=None, log=print):
                 from .engine import comfy_backend
                 comfy_backend.stop_managed()
             command=["setup_sam2.py", name] if name == "sam2" else ["setup_media.py", name]
-        elif key.startswith("splat:"):
-            command=["setup_image_splats.py",key[6:]]
         elif key.startswith("seed:"):
             addon="seedvr2-convrot" if key.endswith("convrot") else "seedvr2"
             command=["setup_media.py",addon]

@@ -11,7 +11,7 @@ import gradio as gr
 from PIL import Image, ImageOps
 
 from .. import addons, settings, seedvr2_acceleration as acceleration
-from ..engine import seedvr2, splat
+from ..engine import seedvr2
 from . import widgets
 
 
@@ -229,63 +229,3 @@ def build_seedvr2_tab():
         start.click(run_seed, inputs=[source, model, resolution, seed, scale, detail, attention],
                     outputs=[status, image, clip, download, log], **widgets.GPU_QUEUE)
         widgets.stop_into_status(stop, seedvr2.JOB.cancel, status, [])
-
-
-def build_splat_tab():
-    with gr.Tab("Capture → splats", id="splat-capture"):
-        gr.Markdown("### Reconstruct an object or a scene\n"
-                    "Import overlapping photos **or** a video. Keep the subject still and "
-                    "move the camera around it; use 30–150 sharp views with stable lighting. "
-                    "The result is a Gaussian splat, not an editable polygon mesh.")
-        install = gr.Button("Install / repair COLMAP + Brush", size="sm")
-        with gr.Row():
-            with gr.Column():
-                photos = gr.File(label="Photos (8–300)", file_count="multiple", type="filepath",
-                                 file_types=sorted(seedvr2.IMAGES))
-                clip = gr.File(label="Or one video", type="filepath", file_types=sorted(seedvr2.VIDEOS))
-                with gr.Row():
-                    mode = gr.Dropdown([("Object · up to 500k splats", "object"),
-                                        ("Scene · up to 1M splats", "scene")],
-                                       value="object", label="Capture type")
-                    quality = gr.Dropdown([("Preview · 5k steps", "preview"),
-                                           ("Standard · 15k steps", "standard"),
-                                           ("Fine · 30k steps", "fine")],
-                                          value="standard", label="Quality")
-                fps = gr.Dropdown([0.5, 1, 2, 4], value=1,
-                                  label="Video samples / second (first 300 frames maximum)")
-                with gr.Accordion("GPU selection and capture notes", open=False):
-                    device = gr.Textbox(label="Brush adapter index (empty = automatic)", value="")
-                    gr.Markdown("Brush uses WebGPU adapter numbering, which may differ from "
-                                "CUDA. Its selected adapter appears in the log. Camera calibration "
-                                "runs on CPU. Object mode limits memory; it does not remove the "
-                                "background automatically. Avoid a rotating turntable with a "
-                                "stationary background, reflections and moving people.")
-                with gr.Row():
-                    start = gr.Button("Reconstruct", variant="primary")
-                    stop = gr.Button("Stop")
-            with gr.Column():
-                viewer = gr.Model3D(label="Gaussian splat preview", interactive=False,
-                                    height=480, clear_color=(0.08, 0.08, 0.09, 1))
-                result = gr.File(label="Download full PLY", interactive=False)
-                saved = gr.Dropdown(choices=[], label="Previous captures")
-                refresh = gr.Button("Refresh saved captures", size="sm")
-        status = gr.Markdown()
-        log = gr.Textbox(label="Calibration and training", lines=8, autoscroll=True)
-
-        def install_splat():
-            for state, _, text in stream_task(lambda report: install_action("splat", splat.JOB, report)):
-                yield state, text
-
-        install.click(install_splat, outputs=[status, log], **widgets.GPU_QUEUE)
-
-        def run_splat(photos, clip, mode, quality, fps, device):
-            for state, path, text in stream_task(lambda report: splat.reconstruct(
-                    photos, clip, mode, quality, fps, device, report)):
-                yield state, path, path, text
-
-        start.click(run_splat, inputs=[photos, clip, mode, quality, fps, device],
-                    outputs=[status, viewer, result, log], **widgets.GPU_QUEUE)
-        widgets.stop_into_status(stop, splat.JOB.cancel, status, [])
-        refresh.click(lambda: gr.update(choices=splat.saved(), value=None), outputs=[saved])
-        saved.change(lambda name: (splat.resolve_saved(name), splat.resolve_saved(name))
-                     if name else (None, None), inputs=[saved], outputs=[viewer, result])

@@ -217,34 +217,6 @@ def _install_source(repo, commit, target):
         shutil.move(str(source), target)
 
 
-def install_vosr():
-    from atelier import vosr
-    target = addons.root("vosr")
-    target.mkdir(parents=True, exist_ok=True)
-    marker = target / "installed.json"
-    marker.unlink(missing_ok=True)
-    py = environment("vosr")
-    # Plain PyTorch SDPA: no Triton, xFormers, Diffusers or CUDA 13 requirement.
-    constraints = target / "constraints.txt"
-    constraints.write_text("torch==2.7.1+cu126\n", encoding="utf-8")
-    pip(py, "torch==2.7.1+cu126", "--index-url", "https://download.pytorch.org/whl/cu126")
-    pip(py, "-c", constraints, "safetensors>=0.5,<0.8", "einops>=0.8,<0.9",
-        "numpy>=1.26,<3", "Pillow>=10.2,<13", "huggingface_hub>=0.26,<1",
-        "requests>=2.31,<3", "filelock>=3.12", "tqdm>=4.42", "PyYAML>=6")
-    _install_source(vosr.SOURCE_REPO, vosr.SOURCE_COMMIT, target / "source")
-    vosr.adapt_source(target / "source")
-    wrapper = ROOT / "scripts/tools/run_vosr.py"
-    # Check the selected GPU and native SDPA before the 6.97 GB download.
-    run(py, wrapper, "--addon-root", target, "--probe")
-    vosr.download_models()
-    vosr.load_args(vosr.model_dir())
-    marker.write_text(json.dumps({"commit": vosr.SOURCE_COMMIT,
-                                 "revision": vosr.MODEL_REVISION,
-                                 "adapter": 1}), encoding="utf-8")
-    print("VOSR 2.0 installed. Use Tools & 3D → VOSR 2.0 upscale. "
-          "All inference runs offline; models are stored once.", flush=True)
-
-
 def install_seed_convrot(precision="w4a8"):
     target = addons.root("seedvr2-convrot")
     target.mkdir(parents=True, exist_ok=True)
@@ -281,71 +253,6 @@ def install_seed_convrot(precision="w4a8"):
                                  "gpu_tested_precision": precision}), encoding="utf-8")
     print("SeedVR2 ConvRot installed; the selected model and shared VAE download on first use. "
           "No node editor or TensorRT VAE engine is required.", flush=True)
-
-
-def install_splat():
-    target = addons.root("splat")
-    target.mkdir(parents=True, exist_ok=True)
-    (target / "installed.json").unlink(missing_ok=True)
-    py = environment("splat")
-    pip(py, "pycolmap==3.12.0", "Pillow>=10,<13", "plyfile>=1.1,<2")
-    system = platform.system()
-    machine = platform.machine().lower()
-    if system == "Windows" and machine in ("amd64", "x86_64"):
-        asset = "brush-app-x86_64-pc-windows-msvc.zip"
-    elif system == "Linux" and machine in ("amd64", "x86_64"):
-        asset = "brush-app-x86_64-unknown-linux-gnu.tar.xz"
-    elif system == "Darwin" and machine in ("arm64", "aarch64"):
-        asset = "brush-app-aarch64-apple-darwin.tar.xz"
-    else:
-        raise RuntimeError("No bundled Brush release for this operating system/architecture.")
-    base = f"https://github.com/ArthurBrussee/brush/releases/download/{addons.BRUSH_VERSION}/"
-    with tempfile.TemporaryDirectory(dir=target) as temp:
-        archive = Path(temp) / asset
-        download(base + asset, archive)
-        checksum = Path(temp) / "checksum.txt"
-        download(base + asset + ".sha256", checksum)
-        expected = checksum.read_text().split()[0].lower()
-        with archive.open("rb") as stream:
-            actual = hashlib.file_digest(stream, "sha256").hexdigest()
-        if expected != actual:
-            raise RuntimeError("Brush archive checksum mismatch.")
-        unpack(archive, target / "brush")
-    binary = addons.brush()
-    if binary is None:
-        raise RuntimeError(f"Brush executable missing after extraction in {target / 'brush'}. "
-                           "Expected brush_app.exe on Windows or brush_app on Linux/macOS. "
-                           "Run Install / repair COLMAP + Brush again.")
-    if os.name != "nt":
-        binary.chmod(binary.stat().st_mode | 0o111)
-    run(binary, "--help")
-    run(py, "-c", "import pycolmap; print('COLMAP', pycolmap.__version__)")
-    (target / "installed.json").write_text(json.dumps({"brush": addons.BRUSH_VERSION,
-                                                       "pycolmap": "3.12.0"}))
-    print("COLMAP + Brush installed.", flush=True)
-
-
-def install_steppe(variant="200m-1step"):
-    from atelier import steppe
-    target = addons.root("steppe")
-    target.mkdir(parents=True, exist_ok=True)
-    marker = target / "installed.json"
-    marker.unlink(missing_ok=True)
-    py = environment("steppe")
-    # CUDA 12.6 keeps GTX 1080 (Pascal), RTX 2080 Ti (Turing) and RTX 3060 (Ampere) working.
-    constraints = target / "constraints.txt"
-    constraints.write_text("torch==2.7.1+cu126\n", encoding="utf-8")
-    pip(py, "torch==2.7.1+cu126", "--index-url", "https://download.pytorch.org/whl/cu126")
-    pip(py, "-c", constraints, "safetensors>=0.5,<0.8", "diffusers>=0.32,<1",
-        "accelerate>=1.0,<2", "numpy>=1.26,<3", "Pillow>=10.2,<13",
-        "huggingface_hub>=0.26,<1", "imageio>=2.34,<3", "imageio-ffmpeg>=0.5,<1")
-    _install_source(steppe.SOURCE_REPO, steppe.SOURCE_COMMIT, target / "source")
-    wrapper = ROOT / "scripts/tools/run_steppe.py"
-    run(py, wrapper, "--addon-root", target, "--probe")
-    steppe.download_models(variant=variant)
-    marker.write_text(json.dumps({"commit": steppe.SOURCE_COMMIT,
-                                  "variant": variant}), encoding="utf-8")
-    print("Steppe-Wan2.1 installed. Use Tools & 3D → Steppe-Wan2.1 upscale.", flush=True)
 
 
 def install_kandinsky_sr():
@@ -425,33 +332,6 @@ def install_comfyui_backend():
           "Turbo-Slop-Generator will auto-start it when you generate with ComfyUI.", flush=True)
 
 
-def install_vsr2():
-    from atelier import vsr2
-    target = addons.root("vsr2")
-    target.mkdir(parents=True, exist_ok=True)
-    marker = target / "installed.json"
-    marker.unlink(missing_ok=True)
-    py = environment("vsr2")
-    # CUDA 12.6 keeps GTX 1080 (Pascal), RTX 2080 Ti (Turing) and RTX 3060 (Ampere) working.
-    constraints = target / "constraints.txt"
-    constraints.write_text("torch==2.7.1+cu126\ntorchvision==0.22.1+cu126\n", encoding="utf-8")
-    print("Downloading & installing PyTorch CUDA 12.6 (~2.7 GB, this may take a few minutes)...", flush=True)
-    pip(py, "torch==2.7.1+cu126", "torchvision==0.22.1+cu126",
-        "--index-url", "https://download.pytorch.org/whl/cu126")
-    pip(py, "-c", constraints, vsr2.DIFFUSERS_SPEC, "transformers>=4.49,<5",
-        "accelerate>=1.0,<2", "safetensors>=0.5,<0.8", "huggingface_hub>=0.26,<1",
-        "numpy>=1.26,<3", "Pillow>=10.2,<13", "av>=12,<16", "imageio>=2.34,<3", "imageio-ffmpeg>=0.5,<1")
-    wrapper = ROOT / "scripts/tools/run_vsr2.py"
-    # Verify GPU and Diffusers Kandinsky6SRPipeline before the 17.45 GB download.
-    run(py, wrapper, "--addon-root", target, "--probe")
-    vsr2.download_models()
-    marker.write_text(json.dumps({
-        "revision": vsr2.MODEL_REVISION,
-        "pipeline": "Kandinsky6SRPipeline",
-    }), encoding="utf-8")
-    print("Kandinsky 6.0 VSR 2.0 installed. Use Tools & 3D → Kandinsky VSR 2.0.", flush=True)
-
-
 def install_pbr():
     from atelier import pbr
     target = addons.root("pbr")
@@ -485,21 +365,17 @@ def install_pbr():
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("tool", choices=[
-        "seedvr2", "seedvr2-convrot", "vosr", "steppe", "kandinsky-sr", "vsr2", "pbr", "comfyui-backend", "splat",
+        "seedvr2", "seedvr2-convrot", "kandinsky-sr", "pbr", "comfyui-backend",
     ])
     parser.add_argument("--precision", choices=["int8", "w4a8"], default="w4a8")
-    parser.add_argument("--variant", default="200m-1step")
     parser.add_argument("--optimizations", action="store_true",
                         help="Install and test optional SeedVR2 Windows attention wheels.")
     args = parser.parse_args(argv)
     if args.optimizations and args.tool != "seedvr2":
         parser.error("--optimizations is available for seedvr2 only")
     settings.configure_local_caches(create=True)
-    {"seedvr2": install_seed_optimizations if args.optimizations else install_seed, "splat": install_splat,
-     "vosr": install_vosr,
-     "steppe": lambda: install_steppe(args.variant),
+    {"seedvr2": install_seed_optimizations if args.optimizations else install_seed,
      "kandinsky-sr": install_kandinsky_sr,
-     "vsr2": install_vsr2,
      "pbr": install_pbr,
      "comfyui-backend": install_comfyui_backend,
      "seedvr2-convrot": lambda: install_seed_convrot(args.precision)}[args.tool]()

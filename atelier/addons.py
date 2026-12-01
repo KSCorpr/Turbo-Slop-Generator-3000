@@ -15,8 +15,7 @@ KREA2_PIXELHEAD_REPO = "pocis/Krea-2-PixelHead"
 KREA2_PIXELHEAD_REVISION = "99f49d61ff239a4bac3d0e682e11532edeca3822"
 KREA2_PIXELHEAD_FILE = "krea2_pixel_head_bf16.safetensors"
 KREA2_PIXELHEAD_SIZE = 55_188_272
-BRUSH_VERSION = "v0.3.0"
-ADDON_NAMES = ("seedvr2", "seedvr2-convrot", "vosr", "steppe", "kandinsky-sr", "vsr2", "pbr", "comfyui-backend", "splat", "sam2", "image-splats")
+ADDON_NAMES = ("seedvr2", "seedvr2-convrot", "kandinsky-sr", "pbr", "comfyui-backend", "sam2")
 SAM2_REPO = "facebook/sam2.1-hiera-small"
 SAM2_REVISION = "ee5bba1d82bb8749febdf90f45e84b687142ba03"
 SEED_MODELS = {
@@ -49,19 +48,6 @@ def root(name: str) -> Path:
 
 def python(name: str) -> Path:
     return root(name) / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-
-
-def brush() -> Path | None:
-    folder = root("splat") / "brush"
-    # The pinned v0.3.0 archive uses an underscore, despite its hyphenated
-    # package/archive name. Keep the other spellings for existing installs.
-    names = (("brush_app.exe", "brush-app.exe", "brush.exe") if os.name == "nt"
-             else ("brush_app", "brush-app", "brush"))
-    for name in names:
-        found = sorted(p for p in folder.rglob(name) if p.is_file()) if folder.exists() else []
-        if found:
-            return found[0]
-    return None
 
 
 def ready(name: str) -> bool:

@@ -16,6 +16,7 @@ EXTENSIONS = model_store.WEIGHTS | {".json", ".txt", ".py", ".model", ".jinja"}
 RETIRED_REPOS = {
     "speridlabs/idol", "akhaliq/idol-turbo", "facebook/dinov3-vith16plus-pretrain-lvd1689m",
     "black-forest-labs/FLUX.2-dev", "vantagewithai/LTX-2.5-GGUF", "Lightricks/LTX-2.5",
+    "VAST-AI/TripoSplat",
 }
 
 
@@ -68,12 +69,10 @@ def _roots():
         ("describe", "Qwen/Qwen2.5-VL-3B-Instruct")):
         entries.append((base / name / "model", repo, "main"))
     entries += [(base / "sam2/model", addons.SAM2_REPO, addons.SAM2_REVISION)]
-    from . import kromoss, moss_dmd, krea_distill, krea_realism_v2, taesd, image_splats
+    from . import kromoss, moss_dmd, krea_distill, krea_realism_v2, taesd
     return entries + [(adapter.path().parent, adapter.REPO, adapter.REVISION)
                       for adapter in (moss_dmd, kromoss, krea_distill, krea_realism_v2)] + [
-        (spec.path().parent, spec.repo, spec.revision) for spec in taesd.SPECS.values()] + list({
-        (settings.model_repo_dir(s.repo), s.repo, s.revision)
-        for backend in image_splats.BACKENDS for s in image_splats.artifacts(backend)})
+        (spec.path().parent, spec.repo, spec.revision) for spec in taesd.SPECS.values()]
 
 
 def _files(root):
@@ -125,10 +124,8 @@ def discover():
     for root, repo, revision in _roots():
         for path in _files(root):
             add(path, repo, path.relative_to(root).as_posix(), revision)
-    # VOSR's bundle uses nested repo paths, whereas the DMD LoRA is renamed.
-    from . import vosr, kandinsky_sr, moss_dmd, pbr
-    for filename in vosr.FILES:
-        add(vosr.model_dir() / filename, vosr.MODEL_REPO, filename, vosr.MODEL_REVISION)
+    # Kandinsky SR / PBR use nested repo paths, whereas the DMD LoRA is renamed.
+    from . import kandinsky_sr, moss_dmd, pbr
     for filename in kandinsky_sr.FILES:
         add(kandinsky_sr.model_dir() / filename, kandinsky_sr.MODEL_REPO, filename, kandinsky_sr.MODEL_REVISION)
     for filename in pbr.FP16_FILES:

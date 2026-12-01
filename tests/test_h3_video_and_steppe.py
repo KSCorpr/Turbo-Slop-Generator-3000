@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from atelier import addons, h3_video, model_catalog, registry, settings, steppe
-from atelier.engine import generate, h3_video as h3v_engine, sdcpp, steppe as steppe_engine
+from atelier import h3_video, model_catalog, registry, settings
+from atelier.engine import generate, h3_video as h3v_engine, sdcpp
 
 
 class H3ImageNewWeightsTests(unittest.TestCase):
@@ -199,88 +199,6 @@ class MiniMaxH3VideoTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--hires-upscaler") + 1], h3_video.entry_path(up_entry).stem)
         self.assertEqual(cmd[cmd.index("--hires-upscalers-dir") + 1], str(h3_video.entry_path(up_entry).parent))
         self.assertEqual(cmd[cmd.index("--linear-type") + 1], "dit=i8")
-
-
-class SteppeWan21Tests(unittest.TestCase):
-    def setUp(self):
-        temporary = self.enterContext(tempfile.TemporaryDirectory())
-        self.root = Path(temporary)
-        self.enterContext(patch.object(settings, "ROOT", self.root))
-        for name in ("OUTPUT_DIR", "TMP_DIR", "USERDATA_DIR"):
-            path = self.root / name
-            path.mkdir(parents=True, exist_ok=True)
-            self.enterContext(patch.object(settings, name, path))
-        self.enterContext(patch.object(settings, "PREFS_FILE", settings.USERDATA_DIR / "prefs.json"))
-
-    def test_catalog_and_validation(self):
-        self.assertIsNotNone(model_catalog.get("addon:steppe"))
-        self.assertIn("steppe", addons.ADDON_NAMES)
-        self.assertEqual(steppe_engine.target_size((512, 512), 2), (1024, 1024))
-        self.assertEqual(steppe_engine.target_size((512, 512), 4), (2048, 2048))
-        with self.assertRaises(ValueError):
-            steppe_engine.target_size((4096, 4096), 4)
-        with self.assertRaises(ValueError):
-            steppe_engine.validate_controls("unknown", 2, 0.9, 1.0, 20, "auto", 42, 8)
-
-    def test_ready_checks_pinned_commit_vae_and_checkpoint(self):
-        root = addons.root("steppe")
-        py = addons.python("steppe")
-        py.parent.mkdir(parents=True, exist_ok=True)
-        py.write_text("", encoding="utf-8")
-        (root / "source" / "steppe").mkdir(parents=True, exist_ok=True)
-        (root / "source" / "steppe" / "__init__.py").write_text("", encoding="utf-8")
-        (root / "installed.json").write_text(
-            json.dumps({"commit": steppe.SOURCE_COMMIT, "variant": "200m-1step"}),
-            encoding="utf-8",
-        )
-        self.assertFalse(steppe.ready("200m-1step"))
-
-        for rel in steppe.VAE_FILES:
-            p = steppe.model_dir() / "wan21_vae" / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(b"vae")
-        ckpt = steppe.checkpoint_path("200m-1step")
-        ckpt.parent.mkdir(parents=True, exist_ok=True)
-        ckpt.write_bytes(b"ckpt")
-        self.assertTrue(steppe.ready("200m-1step"))
-        self.assertTrue(model_catalog.ready("addon:steppe", "200m-1step"))
-        self.assertFalse(steppe.ready("20m-1step"))
-
-    def test_upscale_invokes_isolated_runner_for_image_and_verifies_dimensions(self):
-        root = addons.root("steppe")
-        py = addons.python("steppe")
-        py.parent.mkdir(parents=True, exist_ok=True)
-        py.write_text("", encoding="utf-8")
-        (root / "source" / "steppe").mkdir(parents=True, exist_ok=True)
-        (root / "source" / "steppe" / "__init__.py").write_text("", encoding="utf-8")
-        (root / "installed.json").write_text(
-            json.dumps({"commit": steppe.SOURCE_COMMIT, "variant": "200m-1step"}),
-            encoding="utf-8",
-        )
-        for rel in steppe.VAE_FILES:
-            p = steppe.model_dir() / "wan21_vae" / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(b"vae")
-        ckpt = steppe.checkpoint_path("200m-1step")
-        ckpt.parent.mkdir(parents=True, exist_ok=True)
-        ckpt.write_bytes(b"ckpt")
-
-        src = self.root / "in.png"
-        Image.new("RGBA", (128, 96), (100, 150, 200, 255)).save(src)
-
-        def fake_job_run(cmd, log, env=None):
-            out = Path(cmd[cmd.index("--output") + 1])
-            Image.new("RGBA", (256, 192), (100, 150, 200, 255)).save(out)
-
-        with patch.object(steppe_engine.JOB, "run", side_effect=fake_job_run) as run:
-            out_path = steppe_engine.upscale(src, variant="200m-1step", scale=2, hff=0.9, guidance=1.0)
-        self.assertTrue(out_path.is_file())
-        with Image.open(out_path) as im:
-            self.assertEqual(im.size, (256, 192))
-        cmd = [str(x) for x in run.call_args.args[0]]
-        self.assertIn("--mode", cmd)
-        self.assertEqual(cmd[cmd.index("--mode") + 1], "image")
-        self.assertEqual(cmd[cmd.index("--scale") + 1], "2")
 
 
 if __name__ == "__main__":

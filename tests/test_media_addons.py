@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from PIL import Image
 from atelier import addons, settings
-from atelier.engine import seedvr2, splat
+from atelier.engine import seedvr2
 from atelier.engine.local_jobs import LocalJob
 
 
@@ -27,12 +27,6 @@ class CommandTests(unittest.TestCase):
             self.assertNotIn("--cuda_device", cmd)  # mapping comes from child env
         with self.assertRaises(ValueError):
             seedvr2.build_command(Path("in.png"), Path("out.png"), "../model", 1080, is_video=False)
-
-    def test_brush_uses_release_cli_not_unreleased_renamed_flags(self):
-        cmd = splat.brush_command(Path("brush"), Path("data"), Path("out"), "scene", "standard")
-        self.assertIn("--total-steps", cmd)
-        self.assertNotIn("--total-train-iters", cmd)
-        self.assertEqual(cmd[cmd.index("--max-splats") + 1], "1000000")
 
 
 class SeedInputTests(unittest.TestCase):
@@ -132,35 +126,6 @@ class SeedInputTests(unittest.TestCase):
         self.assertEqual(result.read_bytes(), b"restored video with audio")
         self.assertEqual(len(commands), 2)
         self.assertEqual(list(self.scratch.iterdir()), [])
-
-
-class CaptureTests(unittest.TestCase):
-    def test_duplicate_names_do_not_overwrite_and_originals_remain_untouched(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            photos = []
-            for i in range(8):
-                folder = root / str(i)
-                folder.mkdir()
-                photo = folder / "same.png"
-                Image.new("RGB", (1800, 900), (i, 0, 0)).save(photo)
-                photos.append(str(photo))
-            splat.prepare_photos(photos, root / "prepared")
-            self.assertEqual(len(list((root / "prepared").glob("*.png"))), 8)
-            with Image.open(root / "prepared" / "frame_00000.png") as image:
-                self.assertEqual(image.size, (1600, 800))
-            with Image.open(photos[0]) as image:
-                self.assertEqual(image.size, (1800, 900))
-
-    def test_capture_rejects_mixed_sources_and_too_few_photos(self):
-        with self.assertRaisesRegex(ValueError, "either"):
-            splat.reconstruct(["photo"], "video")
-        with tempfile.TemporaryDirectory() as temp, self.assertRaises(ValueError):
-            splat.prepare_photos(["photo"], Path(temp))
-
-    def test_previous_capture_cannot_escape_outputs(self):
-        with self.assertRaises(ValueError):
-            splat.resolve_saved("../../secret.ply")
 
 
 class JobTests(unittest.TestCase):

@@ -289,15 +289,16 @@ class StudioWiringTests(unittest.TestCase):
         self.assertTrue(any(isinstance(block, gr.Checkbox) and "Edit mode" in block.label for block in krea_inputs))
 
     def test_every_inference_entry_uses_the_same_gpu_slot(self):
-        names = {"do_generate", "run", "do_outpaint", "do_png_style", "do_h3_video",
-                 "install_h3_video", "run_steppe", "install_steppe", "run_upscale", "install_ksr",
+        names = {"do_generate", "run", "do_png_style", "do_h3_video",
+                 "install_h3_video", "run_upscale", "install_ksr",
+                 "generate_pbr_stream", "_install_ai",
                  "install_comfyui", "start_comfyui",
                  "do_generate3d", "do_depth", "do_bg",
-                 "do_describe", "_do_bench", "_on_click", "run_seed", "run_splat",
-                 "install_seed", "install_splat", "generate_image_splats", "install_image_splats",
+                 "do_describe", "_do_bench", "_on_click", "run_seed",
+                 "install_seed",
                  "install_sam2", "handler", "deleter", "install_catalog_package", "consolidate_catalog_weights"}
         found = [fn for fn in self.demo.fns.values() if getattr(fn.fn, "__name__", "") in names]
-        self.assertGreaterEqual(len(found), 31)
+        self.assertGreaterEqual(len(found), 25)
         for fn in found:
             self.assertEqual(fn.concurrency_id, widgets.GPU_QUEUE["concurrency_id"], fn.name)
             self.assertEqual(fn.concurrency_limit, 1, fn.name)
@@ -366,24 +367,19 @@ class StudioWiringTests(unittest.TestCase):
         ]
         functions = [fn for fn in self.demo.fns.values()
                      if getattr(fn.fn, "__name__", "") == "transfer_image"]
-        self.assertEqual(len(functions), 3 * len(image_tab_models))
+        self.assertEqual(len(functions), 2 * len(image_tab_models))
         for fn in functions:
             self.assertFalse(fn.queue)
             self.assertTrue(any(event in ("click", "input") for _, event in fn.targets))
 
-    def test_payload_with_image_splats_stays_below_2_mb(self):
+    def test_payload_stays_below_2_mb(self):
         # Measure the UTF-8 payload served to the browser, including schemas.
-        # json.dumps() defaults add whitespace and escape every Unicode glyph,
-        # overstating actual download size as more model workspaces are added.
         from gradio.routes import App
         from starlette.testclient import TestClient
 
         with TestClient(App.create_app(self.demo)) as client:
             response = client.get("/config")
         self.assertEqual(response.status_code, 200)
-        # Seven image workspaces include Fibo Dev and Edit Turbo.
-        # One additional TripoSplat workspace: allow 100 KB for
-        # its upload, Gaussian viewer, controls and callback schemas.
         self.assertLess(len(response.content), 2_000_000)
 
 
