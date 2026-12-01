@@ -100,6 +100,27 @@ class PbrMathAndEngineTests(unittest.TestCase):
         delit = pbr_engine.delight_color(lit, strength=0.8, seamless=False)
         self.assertLess(float(delit[..., 0].std()), float(lit[..., 0].std()) * 0.75)
 
+    def test_analytical_roughness_polarity_matches_pbr_roughness_without_edge_halos(self):
+        # Bright smooth surface on left vs dark matte textured surface on right, with a sharp boundary.
+        h, w = 128, 128
+        rng = np.random.default_rng(7)
+        arr = np.zeros((h, w, 3), dtype=np.uint8)
+        arr[:, :64] = 220  # bright smooth surface
+        arr[:, 64:] = np.clip(45 + rng.integers(-15, 16, (h, 64, 3)), 0, 255)  # dark rough matte surface
+        img = Image.fromarray(arr, mode="RGB")
+
+        rough_maps = pbr_engine.compute_pbr_maps(img, roughness_bias=0.65, invert_roughness=False)
+        gloss_maps = pbr_engine.compute_pbr_maps(img, roughness_bias=0.65, invert_roughness=True)
+        r = np.asarray(rough_maps["roughness"], dtype=np.float32) / 255.0
+        g = np.asarray(gloss_maps["roughness"], dtype=np.float32) / 255.0
+
+        # Roughness: dark rough surface MUST be brighter (higher roughness) than bright smooth surface
+        self.assertGreater(float(r[:, 72:].mean()), float(r[:, :56].mean()) + 0.15)
+        self.assertGreater(float(r[:, 72:].mean()), 0.70)
+        # Glossiness (invert_roughness=True): exact complement, bright smooth > dark rough
+        self.assertGreater(float(g[:, :56].mean()), float(g[:, 72:].mean()) + 0.15)
+        self.assertLess(float(np.abs((r + g) - 1.0).max()), 0.02)
+
     def test_metal_preset_is_more_reflective_and_less_rough_than_stone(self):
         tex = _synthetic_tileable_texture(96)
         stone = pbr_artifacts.PRESETS["stone"]

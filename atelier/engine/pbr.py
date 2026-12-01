@@ -437,15 +437,20 @@ def compute_pbr_maps(
         bump = analytical_bump
         normal = normals_from_height(bump, strength=normal_strength, seamless=seamless, opengl=opengl)
 
-        # Surface micro-roughness: local high-frequency variance + cavity roughness
-        luma = _luminance(src)
-        local_mean = _gaussian_blur(luma, 2.2, seamless=seamless)
-        local_var = _gaussian_blur((luma - local_mean) ** 2, 3.0, seamless=seamless)
-        micro_rough = _robust_normalize(np.sqrt(np.maximum(local_var, 0.0)), 2.0, 98.0)
+        # Halo-free analytical roughness:
+        # 1. Fine-scale relative grain only (sigma=1.0), soft-clamped via tanh so
+        #    macro step-edges never create bright white halos that invert flat surfaces.
+        luma_srgb = _luminance(src)
+        fine_detail = np.abs(luma_srgb - _gaussian_blur(luma_srgb, 1.0, seamless=seamless))
+        rel_grain = fine_detail / (np.maximum(luma_srgb, 0.08) + 0.12)
+        micro_grain = _gaussian_blur(np.tanh(rel_grain * 4.5).astype(np.float32), 1.2, seamless=seamless)
+        # 2. Tonal + crevice roughness: dark/recessed/matte -> high roughness (bright);
+        #    bright/smooth/raised -> lower roughness (dark).
         crevice_rough = 1.0 - bump
-        raw_rough = 0.62 * micro_rough + 0.28 * crevice_rough + 0.10 * (1.0 - luma)
-        centered = raw_rough - float(np.mean(raw_rough))
-        roughness = np.clip(float(roughness_bias) + centered * float(roughness_contrast), 0.02, 0.99).astype(np.float32)
+        tonal_rough = 1.0 - np.clip(luma_srgb, 0.0, 1.0)
+        raw_rough = 0.45 * tonal_rough + 0.35 * crevice_rough + 0.20 * micro_grain
+        centered = raw_rough - float(np.median(raw_rough))
+        roughness = np.clip(float(roughness_bias) + centered * float(roughness_contrast), 0.04, 0.98).astype(np.float32)
 
         # Analytical metallic prior used internally to calibrate Reflection & Specular F0
         smoothness_est = 1.0 - roughness

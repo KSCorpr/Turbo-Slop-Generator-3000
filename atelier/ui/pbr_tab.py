@@ -175,7 +175,7 @@ def build_pbr_tab() -> None:
                         )
                         invert_roughness = gr.Checkbox(
                             value=default_preset.invert_roughness,
-                            label="Invert Roughness (V-Ray Glossiness)",
+                            label="Export as V-Ray Glossiness (white = shiny)",
                             elem_id="pbr-invert-roughness",
                         )
                     with gr.Row():
