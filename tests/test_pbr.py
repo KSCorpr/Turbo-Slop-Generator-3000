@@ -121,6 +121,65 @@ class PbrMathAndEngineTests(unittest.TestCase):
         self.assertGreater(float(g[:, :56].mean()), float(g[:, 72:].mean()) + 0.15)
         self.assertLess(float(np.abs((r + g) - 1.0).max()), 0.02)
 
+    def test_analytical_bump_has_no_edge_halo_around_dark_recess(self):
+        # Uniform mid-bright wall with a sharp dark recessed doorway in the center.
+        # Wide-Gaussian subtraction would create a huge white halo on the wall right next to the recess.
+        size = 128
+        arr = np.full((size, size, 3), 170, dtype=np.uint8)
+        arr[32:96, 32:96] = 35
+        img = Image.fromarray(arr, mode="RGB")
+
+        bump = np.asarray(pbr_engine.compute_pbr_maps(img, seamless=False)["bump"], dtype=np.float32) / 255.0
+        wall_near_recess = float(bump[22:30, 40:88].mean())
+        wall_far = float(bump[4:12, 40:88].mean())
+        recess_center = float(bump[48:80, 48:80].mean())
+        # Wall right next to dark recess must NOT glow brighter than the rest of the uniform wall
+        self.assertLess(abs(wall_near_recess - wall_far), 0.06)
+        # Dark recess stays cleanly recessed below the surrounding wall
+        self.assertLess(recess_center, wall_far - 0.50)
+
+    def test_screened_poisson_and_ai_bump_suppress_perspective_ramps_without_halos(self):
+        # 1. Screened-Poisson suppresses a giant linear perspective ramp while keeping surface tiles crisp
+        size = 128
+        y, x = np.mgrid[0:size, 0:size].astype(np.float32)
+        u = 2.0 * np.pi * x / size
+        v = 2.0 * np.pi * y / size
+        z_tiles = 0.20 * np.sin(8 * u) * np.sin(8 * v)
+        z_ramp = 0.80 * (y / size)
+        dx, dy = pbr_engine._scharr_gradients(z_tiles + z_ramp, seamless=False)
+        nx, ny, nz = -dx * 4.0, dy * 4.0, np.ones_like(dx)
+        inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+        z_rec = pbr_engine.integrate_normals_to_height(
+            nx * inv, ny * inv, nz * inv, seamless=False, low_freq_damping=1.0, max_slope=1.0
+        )
+        self.assertGreater(float(np.corrcoef(z_tiles.ravel(), z_rec.ravel())[0, 1]), 0.95)
+        self.assertLess(abs(float(np.corrcoef(z_ramp.ravel(), z_rec.ravel())[0, 1])), 0.15)
+
+        # 2. AI-hybrid bump on an architectural doorway with grazing floor/soffit normals must stay halo-free
+        arr = np.full((size, size, 3), 165, dtype=np.uint8)
+        arr[28:92, 32:96] = 35  # dark door
+        arr[92:120, 32:96] = 185  # bright floor threshold
+        img = Image.fromarray(arr, mode="RGB")
+        anx = np.zeros((size, size), dtype=np.float32)
+        any_ = np.zeros((size, size), dtype=np.float32)
+        anz = np.ones((size, size), dtype=np.float32)
+        any_[18:28, 32:96] = -0.88
+        anz[18:28, 32:96] = 0.47
+        any_[92:120, 32:96] = 0.85
+        anz[92:120, 32:96] = 0.52
+        norm = np.stack([anx, any_, anz], axis=-1)
+        norm /= np.sqrt(np.sum(norm * norm, axis=-1, keepdims=True) + 1e-8)
+        ai_maps = {
+            "albedo": arr.astype(np.float32) / 255.0,
+            "roughness": np.full((size, size), 0.6, dtype=np.float32),
+            "metallic": np.full((size, size), 0.05, dtype=np.float32),
+            "normals": norm * 0.5 + 0.5,
+        }
+        ai_bump = np.asarray(pbr_engine.compute_pbr_maps(img, seamless=False, ai_maps=ai_maps)["bump"], dtype=np.float32) / 255.0
+        # Top edge must not glow white above wall baseline, and recessed door must stay dark
+        self.assertLess(abs(float(ai_bump[2:10, 40:88].mean()) - float(ai_bump[40:80, 4:16].mean())), 0.08)
+        self.assertLess(float(ai_bump[40:80, 44:84].mean()), float(ai_bump[40:80, 4:16].mean()) - 0.45)
+
     def test_metal_preset_is_more_reflective_and_less_rough_than_stone(self):
         tex = _synthetic_tileable_texture(96)
         stone = pbr_artifacts.PRESETS["stone"]
@@ -213,6 +272,7 @@ class PbrIntegrationTests(unittest.TestCase):
         self.assertEqual(accordions, [])
         by_id = {getattr(b, "elem_id", None): b for b in demo.blocks.values()}
         self.assertEqual(by_id["pbr-normal-format"].value, "directx")
+        self.assertFalse(by_id["pbr-seamless"].value)
         for expected_id in (
             "pbr-mode",
             "pbr-source",

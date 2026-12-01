@@ -164,7 +164,7 @@ def build_pbr_tab() -> None:
                 with gr.Group():
                     with gr.Row():
                         seamless = gr.Checkbox(
-                            value=True,
+                            value=False,
                             label="Seamless / tileable (wrap edges)",
                             elem_id="pbr-seamless",
                         )

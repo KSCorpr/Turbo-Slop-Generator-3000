@@ -149,12 +149,21 @@ def _scharr_gradients(height: np.ndarray, *, seamless: bool = False) -> tuple[np
     return dx, dy
 
 
-def _robust_normalize(arr: np.ndarray, low_pct: float = 1.0, high_pct: float = 99.0) -> np.ndarray:
+def _robust_normalize(
+    arr: np.ndarray,
+    low_pct: float = 1.0,
+    high_pct: float = 99.0,
+    *,
+    min_span: float = 0.0,
+) -> np.ndarray:
     lo = float(np.percentile(arr, low_pct))
     hi = float(np.percentile(arr, high_pct))
     span = hi - lo
     if span < 1e-6:
         return np.full_like(arr, 0.5, dtype=np.float32)
+    if min_span > 0.0 and span < min_span:
+        mid = 0.5 * (lo + hi)
+        return np.clip((arr - mid) / float(min_span) + 0.5, 0.0, 1.0).astype(np.float32)
     return np.clip((arr - lo) / span, 0.0, 1.0).astype(np.float32)
 
 
@@ -202,6 +211,25 @@ def delight_color(rgb: np.ndarray, strength: float = 0.45, *, seamless: bool = F
     return _linear_to_srgb(delit_lin)
 
 
+def _guided_filter_gray(
+    img: np.ndarray,
+    sigma: float,
+    eps: float = 0.015,
+    *,
+    seamless: bool = False,
+) -> np.ndarray:
+    """Fast O(N) edge-preserving self-guided filter (zero edge-overshoot halos)."""
+    src = img.astype(np.float32, copy=False)
+    mean_i = _gaussian_blur(src, sigma, seamless=seamless)
+    mean_ii = _gaussian_blur(src * src, sigma, seamless=seamless)
+    var_i = np.maximum(mean_ii - mean_i * mean_i, 0.0)
+    a = var_i / (var_i + float(eps))
+    b = mean_i - a * mean_i
+    mean_a = _gaussian_blur(a, sigma, seamless=seamless)
+    mean_b = _gaussian_blur(b, sigma, seamless=seamless)
+    return (mean_a * src + mean_b).astype(np.float32)
+
+
 def extract_analytical_bump(
     rgb: np.ndarray,
     *,
@@ -209,19 +237,24 @@ def extract_analytical_bump(
     seamless: bool = False,
     invert_bump: bool = False,
 ) -> np.ndarray:
-    """Multi-scale relief height estimation combining tonal structure & local micro-detail."""
-    luma = _luminance(_srgb_to_linear(rgb))
-    # Compress extreme highlights so specular glints don't create fake spikes
-    luma_soft = np.sqrt(np.clip(luma, 0.0, 1.0)).astype(np.float32)
+    """Halo-free multi-scale bump/height map using edge-preserving guided filtering.
+
+    Avoids wide-Gaussian unsharp subtraction (which causes bright/dark halos next to
+    high-contrast edges such as dark recesses or moldings) while cleanly enhancing
+    meso and micro surface relief (grain, tiles, mortar, pores).
+    """
+    luma = _luminance(np.clip(rgb, 0.0, 1.0))
+    # Soft highlight roll-off so specular glints do not create harsh bump spikes
+    luma_soft = np.where(luma > 0.85, 0.85 + 0.5 * (luma - 0.85), luma).astype(np.float32)
     min_dim = min(rgb.shape[0], rgb.shape[1])
 
-    # Remove only ultra-low directional illumination drift, keep meso + micro structure
-    illum = _gaussian_blur(luma_soft, max(8.0, min_dim * 0.12), seamless=seamless)
-    meso = _gaussian_blur(luma_soft, max(2.0, min_dim * 0.015), seamless=seamless)
-    fine = luma_soft - _gaussian_blur(luma_soft, 1.5, seamless=seamless)
+    meso_base = _guided_filter_gray(luma_soft, max(2.5, min_dim * 0.015), eps=0.015, seamless=seamless)
+    fine_base = _guided_filter_gray(luma_soft, 1.8, eps=0.008, seamless=seamless)
+    meso_detail = luma_soft - meso_base
+    fine_detail = luma_soft - fine_base
 
-    relief = 0.55 * (luma_soft - 0.65 * illum) + 0.30 * (meso - illum) + 0.40 * fine
-    height = _robust_normalize(relief, 1.0, 99.0)
+    relief = luma_soft + 0.50 * meso_detail + 0.35 * fine_detail
+    height = _robust_normalize(relief, 0.5, 99.5, min_span=0.18)
     if invert_bump:
         height = 1.0 - height
     return _apply_contrast(height, bump_contrast, pivot=0.5)
@@ -233,17 +266,29 @@ def integrate_normals_to_height(
     nz: np.ndarray,
     *,
     seamless: bool = False,
+    low_freq_damping: float = 0.0,
+    max_slope: float | None = None,
 ) -> np.ndarray:
     """Frankot-Chellappa FFT Poisson integration of a normal vector field into a Height/Bump map.
 
     Expects OpenGL-oriented screen-space normals (`+X` right, `+Y` up, `+Z` toward camera).
     Uses periodic FFT directly when `seamless=True`, or mirror-symmetric expansion when
     `seamless=False` to prevent wrap-around artifacts on non-tileable photos.
+
+    When `low_freq_damping > 0`, applies screened-Poisson regularization
+    (`wx^2 + wy^2 + w0^2`, whose Green's function is strictly positive and halo-free)
+    to suppress giant macro 3D camera/perspective ramps (e.g. floor/ceiling planes in
+    neural normals) so the full dynamic range goes to surface bump relief.
     """
-    nz_safe = np.maximum(nz.astype(np.float32), 0.12)
+    nz_floor = 0.25 if max_slope is not None else 0.12
+    nz_safe = np.maximum(nz.astype(np.float32), nz_floor)
     # Surface height z(x, y): normal = normalize(-dz/dx, -dz/dy, 1) in image coords (+y down -> +ny up means dz/dy_img = +ny/nz)
     p = (-nx / nz_safe).astype(np.float32)
     q = (ny / nz_safe).astype(np.float32)
+    if max_slope is not None and max_slope > 0.0:
+        ms = float(max_slope)
+        p = (ms * np.tanh(p / ms)).astype(np.float32)
+        q = (ms * np.tanh(q / ms)).astype(np.float32)
 
     h, w = p.shape
     if not seamless:
@@ -256,7 +301,13 @@ def integrate_normals_to_height(
     ph, pw = p_pad.shape
     wx = 2.0 * np.pi * np.fft.fftfreq(pw).astype(np.float32)[None, :]
     wy = 2.0 * np.pi * np.fft.fftfreq(ph).astype(np.float32)[:, None]
-    denom = wx ** 2 + wy ** 2
+    w0_sq = 0.0
+    if low_freq_damping > 0.0:
+        min_dim = max(16.0, float(min(h, w)))
+        wavelength = max(8.0, min_dim * (0.18 / float(low_freq_damping)))
+        w0 = 2.0 * np.pi / wavelength
+        w0_sq = w0 * w0
+    denom = wx ** 2 + wy ** 2 + w0_sq
     denom[0, 0] = 1.0
 
     P = np.fft.fft2(p_pad)
@@ -370,9 +421,9 @@ def compute_pbr_maps(
     src = np.asarray(rgb_img, dtype=np.float32) / 255.0
     opengl = (normal_format or "directx").lower() == "opengl"
 
-    analytical_bump = extract_analytical_bump(
+    analytical_bump_base = extract_analytical_bump(
         src,
-        bump_contrast=bump_contrast,
+        bump_contrast=1.0,
         seamless=seamless,
         invert_bump=invert_bump,
     )
@@ -387,19 +438,36 @@ def compute_pbr_maps(
             ai_weight = float(np.clip(0.35 + 0.65 * delight_strength, 0.0, 1.0))
             color = np.clip(ai_weight * color + (1.0 - ai_weight) * delit_src, 0.0, 1.0).astype(np.float32)
 
-        # 2. Normals & Bump: Marigold Normals -> Frankot-Chellappa Height + native micro-detail
+        # 2. Normals & Bump: Marigold Normals -> screened-Poisson Height + native halo-free relief
         ai_norm_rgb = _resize_float(ai_maps["normals"], (w, h))
         ai_vec = ai_norm_rgb * 2.0 - 1.0
         vlen = np.sqrt(np.sum(ai_vec * ai_vec, axis=-1, keepdims=True) + 1e-8)
         ai_vec = ai_vec / vlen
         # Marigold normals are OpenGL-oriented (+X right, +Y up, +Z toward viewer).
+        # Attenuate near-perpendicular grazing 3D scene planes (floors/ceilings/jambs, nz < 0.65)
+        # and apply gentle screened-Poisson damping so perspective ramps never turn into giant
+        # white/black halos, while preserving 100% of genuine surface relief normals (nz >= 0.80).
+        ai_nx, ai_ny, ai_nz = ai_vec[..., 0], ai_vec[..., 1], ai_vec[..., 2]
+        grazing_w = np.clip((ai_nz - 0.55) / 0.25, 0.0, 1.0).astype(np.float32)
+        grazing_w = grazing_w * grazing_w * (3.0 - 2.0 * grazing_w)
+        eff_nx = ai_nx * grazing_w
+        eff_ny = ai_ny * grazing_w
         macro_bump = integrate_normals_to_height(
-            ai_vec[..., 0], ai_vec[..., 1], ai_vec[..., 2], seamless=seamless
+            eff_nx,
+            eff_ny,
+            np.maximum(ai_nz, 0.55),
+            seamless=seamless,
+            low_freq_damping=0.65,
+            max_slope=0.85,
         )
         if invert_bump:
             macro_bump = 1.0 - macro_bump
-        micro_bump = _high_freq_detail(analytical_bump, sigma=3.0, seamless=seamless)
-        bump = np.clip(macro_bump + float(detail_preserve) * 0.55 * micro_bump, 0.0, 1.0).astype(np.float32)
+        normal_energy = float(np.sqrt(np.mean(eff_nx * eff_nx + eff_ny * eff_ny)))
+        macro_conf = float(np.clip(normal_energy / 0.08, 0.0, 1.0))
+        dp = float(np.clip(detail_preserve, 0.0, 1.0))
+        w_macro = (1.0 - 0.65 * dp) * macro_conf
+        w_ana = 1.0 - w_macro
+        bump = _robust_normalize(w_macro * macro_bump + w_ana * analytical_bump_base, 0.5, 99.5, min_span=0.18)
         bump = _apply_contrast(bump, bump_contrast, pivot=0.5)
 
         # Scale AI normal slope by normal_strength / 1.8 (1.8 is neutral default)
@@ -415,7 +483,7 @@ def compute_pbr_maps(
             1.0,
         ).astype(np.float32)
         detail_norm = normals_from_height(
-            analytical_bump, strength=normal_strength, seamless=seamless, opengl=opengl
+            analytical_bump_base, strength=normal_strength, seamless=seamless, opengl=opengl
         )
         normal = blend_normals_rnm(macro_norm, detail_norm, detail_weight=float(detail_preserve) * 0.65)
 
@@ -434,7 +502,7 @@ def compute_pbr_maps(
     else:
         # Pure analytical full-resolution path
         color = delight_color(src, strength=delight_strength, seamless=seamless)
-        bump = analytical_bump
+        bump = _apply_contrast(analytical_bump_base, bump_contrast, pivot=0.5)
         normal = normals_from_height(bump, strength=normal_strength, seamless=seamless, opengl=opengl)
 
         # Halo-free analytical roughness:
