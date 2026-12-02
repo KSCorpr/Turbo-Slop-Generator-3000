@@ -64,6 +64,7 @@ class MaterialPreset:
     roughness: float
     roughness_contrast: float
     metalness: float
+    reflection_strength: float
 
 
 PRESETS: dict[str, MaterialPreset] = {
@@ -77,6 +78,7 @@ PRESETS: dict[str, MaterialPreset] = {
         roughness=0.65,
         roughness_contrast=1.0,
         metalness=0.0,
+        reflection_strength=1.0,
     ),
     "stone": MaterialPreset(
         key="stone",
@@ -88,6 +90,7 @@ PRESETS: dict[str, MaterialPreset] = {
         roughness=0.80,
         roughness_contrast=1.15,
         metalness=0.0,
+        reflection_strength=0.60,
     ),
     "wood": MaterialPreset(
         key="wood",
@@ -99,6 +102,7 @@ PRESETS: dict[str, MaterialPreset] = {
         roughness=0.62,
         roughness_contrast=1.10,
         metalness=0.0,
+        reflection_strength=0.80,
     ),
     "metal": MaterialPreset(
         key="metal",
@@ -110,6 +114,7 @@ PRESETS: dict[str, MaterialPreset] = {
         roughness=0.30,
         roughness_contrast=1.25,
         metalness=0.85,
+        reflection_strength=1.35,
     ),
     "fabric": MaterialPreset(
         key="fabric",
@@ -121,6 +126,7 @@ PRESETS: dict[str, MaterialPreset] = {
         roughness=0.85,
         roughness_contrast=0.90,
         metalness=0.0,
+        reflection_strength=0.50,
     ),
     "glossy": MaterialPreset(
         key="glossy",
@@ -132,6 +138,7 @@ PRESETS: dict[str, MaterialPreset] = {
         roughness=0.20,
         roughness_contrast=1.20,
         metalness=0.0,
+        reflection_strength=1.30,
     ),
 }
 

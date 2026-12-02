@@ -1,11 +1,13 @@
-"""PBR map generator engine for V-Ray for 3ds Max (Metallic / Roughness PBR workflow).
+"""PBR map generator engine for V-Ray for 3ds Max (Metallic / Roughness + Reflection / Specular).
 
-Generates the 5 calibrated maps used directly by VRayMtl + VRayDisplacementMod:
+Generates 7 calibrated maps ready for VRayMtl + VRayDisplacementMod:
 - Base Color  (`basecolor`, sRGB)          -> VRayMtl Diffuse
 - Roughness   (`roughness`, Linear)        -> VRayMtl RGlossiness (BRDF: Use roughness)
 - Metalness   (`metalness`, Linear)        -> VRayMtl Metalness
 - Normal      (`normal`, Linear, DirectX)  -> VRayNormalMap -> Bump (-Y green down)
 - Height      (`height`, Linear)           -> VRayDisplacementMod Texmap / Bump
+- Reflection  (`reflection`, Linear)       -> VRayMtl Reflect (classic / cavity attenuation)
+- Specular    (`specular`, Linear, RGB)    -> F0 specular reflectance color
 
 Supports:
 - Fast full-resolution analytical generation (pure NumPy + PIL, 0 downloads, seamless-safe)
@@ -37,6 +39,8 @@ MAP_ORDER: tuple[str, ...] = (
     "metalness",
     "normal",
     "height",
+    "reflection",
+    "specular",
 )
 
 
@@ -417,19 +421,22 @@ def compute_pbr_maps(
     roughness: float = 0.65,
     roughness_contrast: float = 1.0,
     metalness: float = 0.0,
+    reflection_strength: float = 1.0,
     seamless: bool = False,
     normal_format: str = "directx",
     ai_maps: dict[str, np.ndarray] | None = None,
 ) -> dict[str, Image.Image]:
-    """Generate the 5 calibrated V-Ray for 3ds Max Metallic-Roughness PBR maps.
+    """Generate the 7 calibrated V-Ray for 3ds Max PBR maps.
 
     Returns PIL Images keyed by `basecolor`, `roughness`, `metalness`, `normal`,
-    and `height`:
-    - `basecolor` (RGB, sRGB)           -> VRayMtl Diffuse (set Reflect = white, Fresnel ON)
-    - `roughness` (L, Linear)           -> VRayMtl RGlossiness (BRDF: Use roughness, white = matte)
-    - `metalness` (L, Linear)           -> VRayMtl Metalness (white = metal, black = non-metal)
-    - `normal`    (RGB, Linear, DX -Y)  -> VRayNormalMap -> Bump (Red = right, Green = down)
-    - `height`    (L, Linear)           -> VRayDisplacementMod Texmap or Bump (white = raised)
+    `height`, `reflection`, and `specular`:
+    - `basecolor`  (RGB, sRGB)           -> VRayMtl Diffuse
+    - `roughness`  (L, Linear)           -> VRayMtl RGlossiness (BRDF: Use roughness, white = matte)
+    - `metalness`  (L, Linear)           -> VRayMtl Metalness (white = metal, black = non-metal)
+    - `normal`     (RGB, Linear, DX -Y)  -> VRayNormalMap -> Bump (Red = right, Green = down)
+    - `height`     (L, Linear)           -> VRayDisplacementMod Texmap or Bump (white = raised)
+    - `reflection` (L, Linear)           -> VRayMtl Reflect (classic / cavity reflection)
+    - `specular`   (RGB, Linear)         -> F0 specular reflectance color
     """
     rgb_img = image.convert("RGB")
     w, h = rgb_img.size
@@ -545,6 +552,21 @@ def compute_pbr_maps(
             smooth_mask = t * t * (3.0 - 2.0 * t)
             metalness_map = np.clip(smooth_mask * min(1.0, m_target * 1.18), 0.0, 1.0).astype(np.float32)
 
+    # 4. Reflection map (grayscale reflectance for classic V-Ray Reflect slot / cavity attenuation)
+    smoothness = np.clip(1.0 - roughness_map, 0.0, 1.0)
+    refl_gain = float(max(reflection_strength, 0.0))
+    base_refl = (smoothness ** 1.35) * (0.65 + 0.35 * metalness_map) + 0.28 * metalness_map
+    reflection = np.clip(base_refl * refl_gain, 0.0, 1.0).astype(np.float32)
+
+    # 5. Specular map (F0 reflectance color: neutral dielectric F0 -> metallic tinted by Base Color)
+    dielectric_f0 = 0.32 + 0.28 * smoothness
+    dielectric_rgb = np.repeat(dielectric_f0[..., None], 3, axis=-1)
+    specular = np.clip(
+        ((1.0 - metalness_map[..., None]) * dielectric_rgb + metalness_map[..., None] * basecolor) * refl_gain,
+        0.0,
+        1.0,
+    ).astype(np.float32)
+
     def _to_rgb_img(arr: np.ndarray) -> Image.Image:
         u8 = np.clip(np.rint(arr * 255.0), 0, 255).astype(np.uint8)
         return Image.fromarray(u8, mode="RGB")
@@ -559,6 +581,8 @@ def compute_pbr_maps(
         "metalness": _to_gray_img(metalness_map),
         "normal": _to_rgb_img(normal),
         "height": _to_gray_img(height),
+        "reflection": _to_gray_img(reflection),
+        "specular": _to_rgb_img(specular),
     }
 
 
@@ -621,6 +645,7 @@ def generate_pbr(
     roughness: float = 0.65,
     roughness_contrast: float = 1.0,
     metalness: float = 0.0,
+    reflection_strength: float = 1.0,
     seamless: bool = False,
     normal_format: str = "directx",
     ai_steps: int = artifacts.DEFAULT_AI_STEPS,
@@ -628,7 +653,7 @@ def generate_pbr(
     name_prefix: str = "texture",
     log: Callable[[str], None] = print,
 ) -> PbrResult:
-    """Run V-Ray Metallic-Roughness PBR extraction, save 5 PNGs, and bundle a ZIP archive."""
+    """Run V-Ray PBR extraction, save 7 PNGs, and bundle a ZIP archive."""
     if image is None:
         raise ValueError("Load a source texture image first.")
     settings.ensure_dirs()
@@ -668,6 +693,7 @@ def generate_pbr(
         roughness=roughness,
         roughness_contrast=roughness_contrast,
         metalness=metalness,
+        reflection_strength=reflection_strength,
         seamless=seamless,
         normal_format=normal_format,
         ai_maps=ai_maps,

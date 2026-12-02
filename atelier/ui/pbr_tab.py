@@ -1,4 +1,4 @@
-"""PBR material map generator tab for V-Ray for 3ds Max (Metallic / Roughness PBR)."""
+"""PBR material map generator tab for V-Ray for 3ds Max (Metallic / Roughness + Reflection / Specular)."""
 from __future__ import annotations
 
 import gradio as gr
@@ -19,6 +19,7 @@ def _apply_preset(preset_key: str):
         p.roughness,
         p.roughness_contrast,
         p.metalness,
+        p.reflection_strength,
     )
 
 
@@ -32,6 +33,7 @@ def generate_pbr_stream(
     rough_lvl,
     rough_c,
     metal_lvl,
+    refl_s,
     is_seamless,
 ):
     if not img:
@@ -49,6 +51,7 @@ def generate_pbr_stream(
             roughness=float(rough_lvl),
             roughness_contrast=float(rough_c),
             metalness=float(metal_lvl),
+            reflection_strength=float(refl_s),
             seamless=bool(is_seamless),
             normal_format="directx",
             log=logger,
@@ -66,12 +69,16 @@ def generate_pbr_stream(
                 str(res.paths["metalness"]),
                 str(res.paths["normal"]),
                 str(res.paths["height"]),
+                str(res.paths["reflection"]),
+                str(res.paths["specular"]),
                 str(res.zip_path),
                 lines,
             )
         else:
             yield (
                 st,
+                gr.update(),
+                gr.update(),
                 gr.update(),
                 gr.update(),
                 gr.update(),
@@ -87,11 +94,12 @@ def build_pbr_tab() -> None:
     default_preset = artifacts.PRESETS["balanced"]
     with gr.Tab("🧱 PBR Maps", id="pbr"):
         gr.Markdown(
-            "### V-Ray for 3ds Max PBR Generator (Metallic / Roughness · DirectX Normals)\n"
-            "**VRayMtl setup:** set **Reflect** = pure white (`255`) with Fresnel ON and enable **BRDF → Use roughness**. "
+            "### V-Ray for 3ds Max PBR Generator (DirectX Normals)\n"
+            "**VRayMtl (Metallic / Roughness):** set **Reflect** = white (`255`, Fresnel ON) and enable **BRDF → Use roughness**. "
             "Plug **Base Color** → `Diffuse` *(sRGB)* · **Roughness** → `RGlossiness` *(Linear, white = matte)* · "
             "**Metalness** → `Metalness` *(Linear, white = metal)* · **Normal** → `VRayNormalMap` → `Bump` "
-            "*(Linear, DirectX `-Y` native — no green flip needed)* · **Height** → `VRayDisplacementMod` *(Linear, white = raised)*."
+            "*(Linear, DirectX `-Y` native — no green flip needed)* · **Height** → `VRayDisplacementMod` *(Linear, white = raised)*. "
+            "Also exports **Reflection** & **Specular** *(Linear)* for classic V-Ray / custom Reflect setups."
         )
 
         with gr.Row():
@@ -174,6 +182,10 @@ def build_pbr_tab() -> None:
                             0.0, 1.0, step=0.05, value=default_preset.metalness,
                             label="Metalness (0 = non-metal · 1 = bare metal)",
                         )
+                        reflection_strength = gr.Slider(
+                            0.0, 2.0, step=0.05, value=default_preset.reflection_strength,
+                            label="Reflection / Specular strength",
+                        )
 
                 with gr.Row():
                     run = gr.Button(
@@ -190,42 +202,56 @@ def build_pbr_tab() -> None:
                 with gr.Row():
                     out_basecolor = gr.Image(
                         label="Base Color (Diffuse · sRGB)",
-                        height=230,
+                        height=210,
                         format="png",
                         buttons=widgets.IMAGE_BUTTONS,
                         elem_id="pbr-out-basecolor",
                     )
                     out_roughness = gr.Image(
                         label="Roughness (Use roughness · Linear)",
-                        height=230,
+                        height=210,
                         format="png",
                         buttons=widgets.IMAGE_BUTTONS,
                         elem_id="pbr-out-roughness",
                     )
                     out_metalness = gr.Image(
                         label="Metalness (Linear)",
-                        height=230,
+                        height=210,
                         format="png",
                         buttons=widgets.IMAGE_BUTTONS,
                         elem_id="pbr-out-metalness",
                     )
-                with gr.Row():
                     out_normal = gr.Image(
                         label="Normal (DirectX -Y · Linear)",
-                        height=230,
+                        height=210,
                         format="png",
                         buttons=widgets.IMAGE_BUTTONS,
                         elem_id="pbr-out-normal",
                     )
+                with gr.Row():
                     out_height = gr.Image(
                         label="Height / Displacement (Linear)",
-                        height=230,
+                        height=210,
                         format="png",
                         buttons=widgets.IMAGE_BUTTONS,
                         elem_id="pbr-out-height",
                     )
+                    out_reflection = gr.Image(
+                        label="Reflection (Linear)",
+                        height=210,
+                        format="png",
+                        buttons=widgets.IMAGE_BUTTONS,
+                        elem_id="pbr-out-reflection",
+                    )
+                    out_specular = gr.Image(
+                        label="Specular (F0 · Linear)",
+                        height=210,
+                        format="png",
+                        buttons=widgets.IMAGE_BUTTONS,
+                        elem_id="pbr-out-specular",
+                    )
                 zip_out = gr.File(
-                    label="Complete V-Ray PBR pack (.zip — Base Color, Roughness, Metalness, Normal DX & Height)",
+                    label="Complete V-Ray PBR pack (.zip — Base Color, Roughness, Metalness, Normal DX, Height, Reflection & Specular)",
                     elem_id="pbr-zip",
                 )
                 log = gr.Textbox(
@@ -247,6 +273,7 @@ def build_pbr_tab() -> None:
                 roughness,
                 roughness_contrast,
                 metalness,
+                reflection_strength,
             ],
             queue=False,
         )
@@ -276,6 +303,7 @@ def build_pbr_tab() -> None:
                 roughness,
                 roughness_contrast,
                 metalness,
+                reflection_strength,
                 seamless,
             ],
             outputs=[
@@ -285,6 +313,8 @@ def build_pbr_tab() -> None:
                 out_metalness,
                 out_normal,
                 out_height,
+                out_reflection,
+                out_specular,
                 zip_out,
                 log,
             ],

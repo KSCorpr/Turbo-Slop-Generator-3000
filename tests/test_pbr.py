@@ -55,15 +55,18 @@ def _raised_dome_image(size: int = 128) -> tuple[Image.Image, np.ndarray]:
 
 
 class PbrMathAndEngineTests(unittest.TestCase):
-    def test_analytical_generates_exact_five_vray_metallic_roughness_maps(self):
+    def test_analytical_generates_exact_seven_vray_pbr_maps(self):
         tex = _synthetic_tileable_texture(128)
         maps = pbr_engine.compute_pbr_maps(tex, seamless=True)
-        self.assertEqual(set(maps.keys()), {"basecolor", "roughness", "metalness", "normal", "height"})
+        self.assertEqual(
+            set(maps.keys()),
+            {"basecolor", "roughness", "metalness", "normal", "height", "reflection", "specular"},
+        )
         for key, img in maps.items():
             self.assertEqual(img.size, (128, 128), key)
-        for rgb_key in ("basecolor", "normal"):
+        for rgb_key in ("basecolor", "normal", "specular"):
             self.assertEqual(maps[rgb_key].mode, "RGB", rgb_key)
-        for gray_key in ("roughness", "metalness", "height"):
+        for gray_key in ("roughness", "metalness", "height", "reflection"):
             self.assertEqual(maps[gray_key].mode, "L", gray_key)
         # Tangent-space normal map Z channel must point outward (> 127)
         norm_arr = np.asarray(maps["normal"], dtype=np.float32)
@@ -216,7 +219,7 @@ class PbrMathAndEngineTests(unittest.TestCase):
         # AI diffusion floor noise (<0.08) is gated to pure black for dielectric surfaces
         self.assertEqual(int(np.asarray(ai_out["metalness"]).max()), 0)
 
-    def test_metal_preset_is_metallic_and_smoother_than_stone(self):
+    def test_metal_preset_is_metallic_and_more_reflective_than_stone(self):
         tex = _synthetic_tileable_texture(96)
         stone = pbr_artifacts.PRESETS["stone"]
         metal = pbr_artifacts.PRESETS["metal"]
@@ -225,12 +228,14 @@ class PbrMathAndEngineTests(unittest.TestCase):
             roughness=stone.roughness,
             roughness_contrast=stone.roughness_contrast,
             metalness=stone.metalness,
+            reflection_strength=stone.reflection_strength,
         )
         metal_maps = pbr_engine.compute_pbr_maps(
             tex,
             roughness=metal.roughness,
             roughness_contrast=metal.roughness_contrast,
             metalness=metal.metalness,
+            reflection_strength=metal.reflection_strength,
         )
         self.assertLess(
             float(np.asarray(metal_maps["roughness"]).mean()),
@@ -238,6 +243,14 @@ class PbrMathAndEngineTests(unittest.TestCase):
         )
         self.assertEqual(int(np.asarray(stone_maps["metalness"]).max()), 0)
         self.assertGreater(float(np.asarray(metal_maps["metalness"]).mean()), 180.0)
+        self.assertGreater(
+            float(np.asarray(metal_maps["reflection"]).mean()),
+            float(np.asarray(stone_maps["reflection"]).mean()),
+        )
+        self.assertGreater(
+            float(np.asarray(metal_maps["specular"]).mean()),
+            float(np.asarray(stone_maps["specular"]).mean()),
+        )
 
     def test_ai_hybrid_fusion_combines_ai_maps_with_native_resolution(self):
         tex = _synthetic_tileable_texture(128)
@@ -251,9 +264,10 @@ class PbrMathAndEngineTests(unittest.TestCase):
         self.assertEqual(maps["basecolor"].size, (128, 128))
         self.assertEqual(maps["normal"].size, (128, 128))
         self.assertGreater(float(np.asarray(maps["metalness"]).mean()), 190.0)
+        self.assertGreater(float(np.asarray(maps["reflection"]).mean()), 120.0)
         self.assertGreater(float(np.asarray(maps["basecolor"], dtype=np.float32).std()), 2.0)
 
-    def test_generate_pbr_writes_five_vray_pngs_and_zip_pack(self):
+    def test_generate_pbr_writes_seven_vray_pngs_and_zip_pack(self):
         tex = _synthetic_tileable_texture(64)
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "outputs"
@@ -277,6 +291,8 @@ class PbrMathAndEngineTests(unittest.TestCase):
                             "brick_wall_metalness.png",
                             "brick_wall_normal.png",
                             "brick_wall_height.png",
+                            "brick_wall_reflection.png",
+                            "brick_wall_specular.png",
                         },
                     )
 
@@ -315,20 +331,20 @@ class PbrIntegrationTests(unittest.TestCase):
             "pbr-out-metalness",
             "pbr-out-normal",
             "pbr-out-height",
+            "pbr-out-reflection",
+            "pbr-out-specular",
             "pbr-zip",
         ):
             self.assertIn(expected_id, by_id)
-        # Confusing / double-negation / non-metallic-roughness controls must stay removed
+        # Confusing / double-negation toggles must stay removed
         for removed_id in (
             "pbr-invert-roughness",
             "pbr-invert-bump",
             "pbr-normal-format",
-            "pbr-out-specular",
-            "pbr-out-reflection",
         ):
             self.assertNotIn(removed_id, by_id)
 
-    def test_generate_pbr_stream_returns_five_prefixed_vray_maps_and_zip(self):
+    def test_generate_pbr_stream_returns_seven_prefixed_vray_maps_and_zip(self):
         tex = _synthetic_tileable_texture(64)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -350,12 +366,13 @@ class PbrIntegrationTests(unittest.TestCase):
                         0.65,
                         1.0,
                         0.0,
+                        1.0,
                         False,
                     )
                 )
             self.assertTrue(updates)
             final = updates[-1]
-            status_text, bc_path, r_path, m_path, n_path, h_path, z_path, log_text = final
+            status_text, bc_path, r_path, m_path, n_path, h_path, refl_path, spec_path, z_path, log_text = final
             self.assertEqual(status_text, "Completed.")
             self.assertIn("Done in", log_text)
             for suffix, path_str in (
@@ -364,6 +381,8 @@ class PbrIntegrationTests(unittest.TestCase):
                 ("metalness", m_path),
                 ("normal", n_path),
                 ("height", h_path),
+                ("reflection", refl_path),
+                ("specular", spec_path),
             ):
                 p = Path(path_str)
                 self.assertTrue(p.is_file(), suffix)
@@ -380,6 +399,8 @@ class PbrIntegrationTests(unittest.TestCase):
                         "terracotta_roof_metalness.png",
                         "terracotta_roof_normal.png",
                         "terracotta_roof_height.png",
+                        "terracotta_roof_reflection.png",
+                        "terracotta_roof_specular.png",
                     },
                 )
 
