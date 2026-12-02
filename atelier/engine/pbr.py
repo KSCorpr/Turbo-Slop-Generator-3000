@@ -1,4 +1,11 @@
-"""PBR map generator engine (Color, Normal, Bump, Roughness, Specular, Reflection, Metallic, AO).
+"""PBR map generator engine for V-Ray for 3ds Max (Metallic / Roughness PBR workflow).
+
+Generates the 5 calibrated maps used directly by VRayMtl + VRayDisplacementMod:
+- Base Color  (`basecolor`, sRGB)          -> VRayMtl Diffuse
+- Roughness   (`roughness`, Linear)        -> VRayMtl RGlossiness (BRDF: Use roughness)
+- Metalness   (`metalness`, Linear)        -> VRayMtl Metalness
+- Normal      (`normal`, Linear, DirectX)  -> VRayNormalMap -> Bump (-Y green down)
+- Height      (`height`, Linear)           -> VRayDisplacementMod Texmap / Bump
 
 Supports:
 - Fast full-resolution analytical generation (pure NumPy + PIL, 0 downloads, seamless-safe)
@@ -25,12 +32,11 @@ from .local_jobs import LocalJob
 JOB = LocalJob()
 
 MAP_ORDER: tuple[str, ...] = (
-    "color",
-    "normal",
-    "bump",
+    "basecolor",
     "roughness",
-    "specular",
-    "reflection",
+    "metalness",
+    "normal",
+    "height",
 )
 
 
@@ -393,52 +399,63 @@ def _high_freq_detail(arr: np.ndarray, sigma: float = 2.0, *, seamless: bool = F
     return arr - _gaussian_blur(arr, sigma, seamless=seamless)
 
 
+def _micro_grain_map(src: np.ndarray, *, seamless: bool = False) -> np.ndarray:
+    """Halo-free fine-scale relative surface grain in [0, 1]."""
+    luma_srgb = _luminance(src)
+    fine_detail = np.abs(luma_srgb - _gaussian_blur(luma_srgb, 1.0, seamless=seamless))
+    rel_grain = fine_detail / (np.maximum(luma_srgb, 0.08) + 0.12)
+    return _gaussian_blur(np.tanh(rel_grain * 4.5).astype(np.float32), 1.2, seamless=seamless)
+
+
 def compute_pbr_maps(
     image: Image.Image,
     *,
     delight_strength: float = 0.45,
-    bump_contrast: float = 1.0,
+    height_contrast: float = 1.0,
     normal_strength: float = 1.8,
     detail_preserve: float = 0.60,
-    roughness_bias: float = 0.55,
+    roughness: float = 0.65,
     roughness_contrast: float = 1.0,
-    metallic_bias: float = 0.10,
-    specular_strength: float = 1.0,
-    reflection_strength: float = 1.0,
+    metalness: float = 0.0,
     seamless: bool = False,
     normal_format: str = "directx",
-    invert_bump: bool = False,
-    invert_roughness: bool = False,
     ai_maps: dict[str, np.ndarray] | None = None,
 ) -> dict[str, Image.Image]:
-    """Generate the 6 calibrated PBR maps (3ds Max / V-Ray ready) from a single RGB texture.
+    """Generate the 5 calibrated V-Ray for 3ds Max Metallic-Roughness PBR maps.
 
-    Returns PIL Images keyed by `color`, `normal`, `bump`, `roughness`,
-    `specular`, and `reflection` (no AO map).
+    Returns PIL Images keyed by `basecolor`, `roughness`, `metalness`, `normal`,
+    and `height`:
+    - `basecolor` (RGB, sRGB)           -> VRayMtl Diffuse (set Reflect = white, Fresnel ON)
+    - `roughness` (L, Linear)           -> VRayMtl RGlossiness (BRDF: Use roughness, white = matte)
+    - `metalness` (L, Linear)           -> VRayMtl Metalness (white = metal, black = non-metal)
+    - `normal`    (RGB, Linear, DX -Y)  -> VRayNormalMap -> Bump (Red = right, Green = down)
+    - `height`    (L, Linear)           -> VRayDisplacementMod Texmap or Bump (white = raised)
     """
     rgb_img = image.convert("RGB")
     w, h = rgb_img.size
     src = np.asarray(rgb_img, dtype=np.float32) / 255.0
     opengl = (normal_format or "directx").lower() == "opengl"
+    m_target = float(np.clip(metalness, 0.0, 1.0))
 
-    analytical_bump_base = extract_analytical_bump(
+    analytical_height_base = extract_analytical_bump(
         src,
         bump_contrast=1.0,
         seamless=seamless,
-        invert_bump=invert_bump,
+        invert_bump=False,
     )
+    micro_grain = _micro_grain_map(src, seamless=seamless)
 
     if ai_maps:
-        # 1. Color (Diffuse / Albedo): Marigold IID de-lit Albedo + native high-frequency detail transfer
+        # 1. Base Color (Diffuse / Albedo): Marigold IID de-lit Albedo + native high-frequency detail
         ai_albedo = _resize_float(ai_maps["albedo"], (w, h))
         src_detail = _high_freq_detail(src, sigma=2.2, seamless=seamless)
-        color = np.clip(ai_albedo + float(detail_preserve) * 0.75 * src_detail, 0.0, 1.0).astype(np.float32)
+        basecolor = np.clip(ai_albedo + float(detail_preserve) * 0.75 * src_detail, 0.0, 1.0).astype(np.float32)
         if delight_strength < 0.99:
             delit_src = delight_color(src, strength=delight_strength, seamless=seamless)
             ai_weight = float(np.clip(0.35 + 0.65 * delight_strength, 0.0, 1.0))
-            color = np.clip(ai_weight * color + (1.0 - ai_weight) * delit_src, 0.0, 1.0).astype(np.float32)
+            basecolor = np.clip(ai_weight * basecolor + (1.0 - ai_weight) * delit_src, 0.0, 1.0).astype(np.float32)
 
-        # 2. Normals & Bump: Marigold Normals -> screened-Poisson Height + native halo-free relief
+        # 2. Height & Normal: Marigold Normals -> screened-Poisson Height + native halo-free relief
         ai_norm_rgb = _resize_float(ai_maps["normals"], (w, h))
         ai_vec = ai_norm_rgb * 2.0 - 1.0
         vlen = np.sqrt(np.sum(ai_vec * ai_vec, axis=-1, keepdims=True) + 1e-8)
@@ -452,7 +469,7 @@ def compute_pbr_maps(
         grazing_w = grazing_w * grazing_w * (3.0 - 2.0 * grazing_w)
         eff_nx = ai_nx * grazing_w
         eff_ny = ai_ny * grazing_w
-        macro_bump = integrate_normals_to_height(
+        macro_height = integrate_normals_to_height(
             eff_nx,
             eff_ny,
             np.maximum(ai_nz, 0.55),
@@ -460,17 +477,15 @@ def compute_pbr_maps(
             low_freq_damping=0.65,
             max_slope=0.85,
         )
-        if invert_bump:
-            macro_bump = 1.0 - macro_bump
         normal_energy = float(np.sqrt(np.mean(eff_nx * eff_nx + eff_ny * eff_ny)))
         macro_conf = float(np.clip(normal_energy / 0.08, 0.0, 1.0))
         dp = float(np.clip(detail_preserve, 0.0, 1.0))
         w_macro = (1.0 - 0.65 * dp) * macro_conf
         w_ana = 1.0 - w_macro
-        bump = _robust_normalize(w_macro * macro_bump + w_ana * analytical_bump_base, 0.5, 99.5, min_span=0.18)
-        bump = _apply_contrast(bump, bump_contrast, pivot=0.5)
+        height = _robust_normalize(w_macro * macro_height + w_ana * analytical_height_base, 0.5, 99.5, min_span=0.18)
+        height = _apply_contrast(height, height_contrast, pivot=0.5)
 
-        # Scale AI normal slope by normal_strength / 1.8 (1.8 is neutral default)
+        # DirectX (-Y, Green = Down) for V-Ray 3ds Max: flip Y from Marigold's OpenGL (+Y) output.
         slope_gain = float(max(normal_strength, 0.1)) / 1.8
         n_xy = ai_vec[..., :2] * slope_gain
         if not opengl:
@@ -483,68 +498,52 @@ def compute_pbr_maps(
             1.0,
         ).astype(np.float32)
         detail_norm = normals_from_height(
-            analytical_bump_base, strength=normal_strength, seamless=seamless, opengl=opengl
+            analytical_height_base, strength=normal_strength, seamless=seamless, opengl=opengl
         )
-        normal = blend_normals_rnm(macro_norm, detail_norm, detail_weight=float(detail_preserve) * 0.65)
+        normal = blend_normals_rnm(macro_norm, detail_norm, detail_weight=dp * 0.65)
 
-        # 3. Roughness & Metallic from Marigold IID
+        # 3. Roughness & Metalness from Marigold IID
         ai_rough = _resize_float(ai_maps["roughness"], (w, h))
         ai_metal = _resize_float(ai_maps["metallic"], (w, h))
-        micro_var = np.abs(_high_freq_detail(_luminance(src), sigma=1.6, seamless=seamless))
-        micro_var_norm = _robust_normalize(micro_var, 5.0, 95.0)
-        roughness = np.clip(
-            ai_rough + (float(roughness_bias) - 0.55) * 0.6 + float(detail_preserve) * 0.12 * (micro_var_norm - 0.5),
-            0.0,
-            1.0,
+        grain_delta = micro_grain - float(np.median(micro_grain))
+        roughness_map = np.clip(
+            ai_rough + (float(roughness) - 0.65) * 0.75 + dp * 0.14 * grain_delta,
+            0.04,
+            0.98,
         ).astype(np.float32)
-        roughness = _apply_contrast(roughness, roughness_contrast, pivot=float(np.mean(roughness)))
-        metallic = np.clip(ai_metal + (float(metallic_bias) - 0.10) * 0.5, 0.0, 1.0).astype(np.float32)
+        roughness_map = _apply_contrast(roughness_map, roughness_contrast, pivot=float(np.mean(roughness_map)))
+
+        # Gate tiny diffusion noise floor (<0.08) to pure 0.0 so dielectrics render cleanly in V-Ray.
+        ai_metal_clean = np.clip((ai_metal - 0.08) / 0.92, 0.0, 1.0).astype(np.float32)
+        if m_target <= 0.01:
+            metalness_map = ai_metal_clean
+        else:
+            metalness_map = np.clip(ai_metal_clean + m_target * (1.0 - ai_metal_clean), 0.0, 1.0).astype(np.float32)
     else:
         # Pure analytical full-resolution path
-        color = delight_color(src, strength=delight_strength, seamless=seamless)
-        bump = _apply_contrast(analytical_bump_base, bump_contrast, pivot=0.5)
-        normal = normals_from_height(bump, strength=normal_strength, seamless=seamless, opengl=opengl)
+        basecolor = delight_color(src, strength=delight_strength, seamless=seamless)
+        height = _apply_contrast(analytical_height_base, height_contrast, pivot=0.5)
+        normal = normals_from_height(height, strength=normal_strength, seamless=seamless, opengl=opengl)
 
-        # Halo-free analytical roughness:
-        # 1. Fine-scale relative grain only (sigma=1.0), soft-clamped via tanh so
-        #    macro step-edges never create bright white halos that invert flat surfaces.
+        # Halo-free PBR Roughness (white = rough/matte, black = smooth/shiny)
         luma_srgb = _luminance(src)
-        fine_detail = np.abs(luma_srgb - _gaussian_blur(luma_srgb, 1.0, seamless=seamless))
-        rel_grain = fine_detail / (np.maximum(luma_srgb, 0.08) + 0.12)
-        micro_grain = _gaussian_blur(np.tanh(rel_grain * 4.5).astype(np.float32), 1.2, seamless=seamless)
-        # 2. Tonal + crevice roughness: dark/recessed/matte -> high roughness (bright);
-        #    bright/smooth/raised -> lower roughness (dark).
-        crevice_rough = 1.0 - bump
+        crevice_rough = 1.0 - height
         tonal_rough = 1.0 - np.clip(luma_srgb, 0.0, 1.0)
         raw_rough = 0.45 * tonal_rough + 0.35 * crevice_rough + 0.20 * micro_grain
         centered = raw_rough - float(np.median(raw_rough))
-        roughness = np.clip(float(roughness_bias) + centered * float(roughness_contrast), 0.04, 0.98).astype(np.float32)
+        roughness_map = np.clip(float(roughness) + centered * float(roughness_contrast), 0.04, 0.98).astype(np.float32)
 
-        # Analytical metallic prior used internally to calibrate Reflection & Specular F0
-        smoothness_est = 1.0 - roughness
-        sat = np.max(color, axis=-1) - np.min(color, axis=-1)
-        metal_score = np.clip(0.55 * smoothness_est + 0.30 * _luminance(color) + 0.15 * sat, 0.0, 1.0)
-        mb = float(np.clip(metallic_bias, 0.0, 1.0))
-        if mb <= 0.01:
-            metallic = np.zeros((h, w), dtype=np.float32)
+        # Physically clean PBR Metalness (0 = pure dielectric black, 1 = bare metal white)
+        if m_target <= 0.01:
+            metalness_map = np.zeros((h, w), dtype=np.float32)
+        elif m_target >= 0.99:
+            metalness_map = np.clip(0.95 + 0.05 * (1.0 - roughness_map), 0.0, 1.0).astype(np.float32)
         else:
-            metallic = np.clip((metal_score - (0.65 - 0.55 * mb)) * 2.2 * mb + 0.25 * mb * metal_score, 0.0, 1.0).astype(np.float32)
-
-    roughness_out = (1.0 - roughness) if invert_roughness else roughness
-
-    # 4. Reflection map (V-Ray VRayMtl Reflect slot: clean smoothness/metallic reflectance, no baked AO)
-    smoothness = np.clip(1.0 - roughness, 0.0, 1.0)
-    base_refl = (smoothness ** 1.35) * (0.65 + 0.35 * metallic) + 0.28 * metallic
-    reflection = np.clip(base_refl * float(reflection_strength), 0.0, 1.0).astype(np.float32)
-
-    # 5. Specular map (PBR F0 color map: dielectric achromatic F0 -> metallic tinted by Color, no baked AO)
-    dielectric_f0 = 0.32 + 0.28 * smoothness
-    dielectric_rgb = np.repeat(dielectric_f0[..., None], 3, axis=-1)
-    specular = np.clip(
-        ((1.0 - metallic[..., None]) * dielectric_rgb + metallic[..., None] * color) * float(specular_strength),
-        0.0,
-        1.0,
-    ).astype(np.float32)
+            score = 0.55 * (1.0 - roughness_map) + 0.45 * height
+            threshold = 1.0 - m_target
+            t = np.clip((score - (threshold - 0.12)) / 0.24, 0.0, 1.0).astype(np.float32)
+            smooth_mask = t * t * (3.0 - 2.0 * t)
+            metalness_map = np.clip(smooth_mask * min(1.0, m_target * 1.18), 0.0, 1.0).astype(np.float32)
 
     def _to_rgb_img(arr: np.ndarray) -> Image.Image:
         u8 = np.clip(np.rint(arr * 255.0), 0, 255).astype(np.uint8)
@@ -555,12 +554,11 @@ def compute_pbr_maps(
         return Image.fromarray(u8, mode="L")
 
     return {
-        "color": _to_rgb_img(color),
+        "basecolor": _to_rgb_img(basecolor),
+        "roughness": _to_gray_img(roughness_map),
+        "metalness": _to_gray_img(metalness_map),
         "normal": _to_rgb_img(normal),
-        "bump": _to_gray_img(bump),
-        "roughness": _to_gray_img(roughness_out),
-        "specular": _to_rgb_img(specular),
-        "reflection": _to_gray_img(reflection),
+        "height": _to_gray_img(height),
     }
 
 
@@ -617,24 +615,20 @@ def generate_pbr(
     *,
     mode: str = "analytical",
     delight_strength: float = 0.45,
-    bump_contrast: float = 1.0,
+    height_contrast: float = 1.0,
     normal_strength: float = 1.8,
     detail_preserve: float = 0.60,
-    roughness_bias: float = 0.55,
+    roughness: float = 0.65,
     roughness_contrast: float = 1.0,
-    metallic_bias: float = 0.10,
-    specular_strength: float = 1.0,
-    reflection_strength: float = 1.0,
+    metalness: float = 0.0,
     seamless: bool = False,
     normal_format: str = "directx",
-    invert_bump: bool = False,
-    invert_roughness: bool = False,
     ai_steps: int = artifacts.DEFAULT_AI_STEPS,
     ai_resolution: int = artifacts.DEFAULT_AI_RESOLUTION,
     name_prefix: str = "texture",
     log: Callable[[str], None] = print,
 ) -> PbrResult:
-    """Run PBR extraction (analytical or AI-hybrid), save 6 PNGs, and bundle a ZIP archive."""
+    """Run V-Ray Metallic-Roughness PBR extraction, save 5 PNGs, and bundle a ZIP archive."""
     if image is None:
         raise ValueError("Load a source texture image first.")
     settings.ensure_dirs()
@@ -655,7 +649,7 @@ def generate_pbr(
     ai_maps = None
     actual_mode = "ai" if str(mode).lower() == "ai" else "analytical"
 
-    log(f"PBR Maps ({actual_mode}): {w} × {h} px · seamless={seamless} · normal={normal_format}…")
+    log(f"V-Ray PBR Maps ({actual_mode}): {w} × {h} px · seamless={seamless} · DirectX (-Y) normals…")
     if actual_mode == "ai":
         ai_maps = _run_ai_decomposition(
             pil_img,
@@ -668,18 +662,14 @@ def generate_pbr(
     maps = compute_pbr_maps(
         pil_img,
         delight_strength=delight_strength,
-        bump_contrast=bump_contrast,
+        height_contrast=height_contrast,
         normal_strength=normal_strength,
         detail_preserve=detail_preserve,
-        roughness_bias=roughness_bias,
+        roughness=roughness,
         roughness_contrast=roughness_contrast,
-        metallic_bias=metallic_bias,
-        specular_strength=specular_strength,
-        reflection_strength=reflection_strength,
+        metalness=metalness,
         seamless=seamless,
         normal_format=normal_format,
-        invert_bump=invert_bump,
-        invert_roughness=invert_roughness,
         ai_maps=ai_maps,
     )
 
@@ -689,8 +679,7 @@ def generate_pbr(
 
     saved: dict[str, Path] = {}
     for key in MAP_ORDER:
-        file_suffix = "glossiness" if (key == "roughness" and invert_roughness) else key
-        dest = out_dir / f"{safe_prefix}_{file_suffix}.png"
+        dest = out_dir / f"{safe_prefix}_{key}.png"
         maps[key].save(dest, format="PNG")
         saved[key] = dest
 
@@ -700,5 +689,5 @@ def generate_pbr(
             zf.write(saved[key], arcname=saved[key].name)
 
     elapsed = time.monotonic() - t0
-    log(f"Done in {elapsed:.1f}s — saved {len(MAP_ORDER)} PBR maps + ZIP pack to {out_dir}.")
+    log(f"Done in {elapsed:.1f}s — saved {len(MAP_ORDER)} V-Ray PBR maps + ZIP pack to {out_dir}.")
     return PbrResult(output_dir=out_dir, zip_path=zip_path, paths=saved, mode=actual_mode, size=(w, h))

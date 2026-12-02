@@ -1,10 +1,17 @@
 """PBR Material Map Generator catalog, material presets, and optional AI weights.
 
+Tailored for V-Ray for 3ds Max (Metallic / Roughness PBR workflow, DirectX -Y normals):
+- Base Color  -> VRayMtl Diffuse (sRGB / Auto)
+- Roughness   -> VRayMtl RGlossiness with BRDF "Use roughness" enabled (Linear / Gamma 1.0)
+- Metalness   -> VRayMtl Metalness (Linear / Gamma 1.0)
+- Normal      -> VRayNormalMap (DirectX -Y, Red=Right, Green=Down) -> Bump (Linear / Gamma 1.0)
+- Height      -> VRayDisplacementMod Texmap or Bump (Linear / Gamma 1.0)
+
 Two complementary engines share one tab (`Tools & 3D → PBR Maps`):
 1. Fast analytical engine (0 download, full native 2K/4K/8K resolution, seamless-safe)
 2. Optional AI PBR decomposition via public, non-gated Marigold FP16 pipelines:
-   - `prs-eth/marigold-iid-appearance-v1-1` (de-lit Albedo, Roughness, Metallic)
-   - `prs-eth/marigold-normals-v1-1` (neural surface Normals → Frankot-Chellappa Bump)
+   - `prs-eth/marigold-iid-appearance-v1-1` (de-lit Albedo, Roughness, Metalness)
+   - `prs-eth/marigold-normals-v1-1` (neural surface Normals → DirectX Normal + Height)
 
 Both repositories share the identical SD2 FP16 VAE and CLIP text encoder; downloading
 via `atelier.transfers.hf_hub_download` hardlinks the shared blobs automatically
@@ -51,16 +58,12 @@ class MaterialPreset:
     key: str
     label: str
     delight_strength: float
-    bump_contrast: float
+    height_contrast: float
     normal_strength: float
     detail_preserve: float
-    roughness_bias: float
+    roughness: float
     roughness_contrast: float
-    metallic_bias: float
-    specular_strength: float
-    reflection_strength: float
-    invert_bump: bool = False
-    invert_roughness: bool = False
+    metalness: float
 
 
 PRESETS: dict[str, MaterialPreset] = {
@@ -68,79 +71,67 @@ PRESETS: dict[str, MaterialPreset] = {
         key="balanced",
         label="Auto / Balanced",
         delight_strength=0.45,
-        bump_contrast=1.0,
+        height_contrast=1.0,
         normal_strength=1.8,
         detail_preserve=0.60,
-        roughness_bias=0.65,
+        roughness=0.65,
         roughness_contrast=1.0,
-        metallic_bias=0.10,
-        specular_strength=1.0,
-        reflection_strength=1.0,
+        metalness=0.0,
     ),
     "stone": MaterialPreset(
         key="stone",
         label="Stone / Brick / Concrete",
         delight_strength=0.55,
-        bump_contrast=1.35,
+        height_contrast=1.35,
         normal_strength=2.4,
         detail_preserve=0.70,
-        roughness_bias=0.78,
+        roughness=0.80,
         roughness_contrast=1.15,
-        metallic_bias=0.0,
-        specular_strength=0.70,
-        reflection_strength=0.55,
+        metalness=0.0,
     ),
     "wood": MaterialPreset(
         key="wood",
         label="Wood / Bark / Organic",
         delight_strength=0.45,
-        bump_contrast=1.15,
+        height_contrast=1.15,
         normal_strength=2.0,
         detail_preserve=0.65,
-        roughness_bias=0.65,
+        roughness=0.62,
         roughness_contrast=1.10,
-        metallic_bias=0.0,
-        specular_strength=0.85,
-        reflection_strength=0.75,
+        metalness=0.0,
     ),
     "metal": MaterialPreset(
         key="metal",
         label="Metal / Brushed / Painted",
         delight_strength=0.50,
-        bump_contrast=0.95,
+        height_contrast=0.95,
         normal_strength=1.5,
         detail_preserve=0.55,
-        roughness_bias=0.30,
+        roughness=0.30,
         roughness_contrast=1.25,
-        metallic_bias=0.75,
-        specular_strength=1.35,
-        reflection_strength=1.40,
+        metalness=0.85,
     ),
     "fabric": MaterialPreset(
         key="fabric",
         label="Fabric / Leather / Weave",
         delight_strength=0.40,
-        bump_contrast=1.10,
+        height_contrast=1.10,
         normal_strength=1.6,
         detail_preserve=0.75,
-        roughness_bias=0.82,
+        roughness=0.85,
         roughness_contrast=0.90,
-        metallic_bias=0.0,
-        specular_strength=0.60,
-        reflection_strength=0.45,
+        metalness=0.0,
     ),
     "glossy": MaterialPreset(
         key="glossy",
         label="Glossy / Ceramic / Plastic",
         delight_strength=0.55,
-        bump_contrast=0.75,
+        height_contrast=0.75,
         normal_strength=1.1,
         detail_preserve=0.45,
-        roughness_bias=0.22,
+        roughness=0.20,
         roughness_contrast=1.20,
-        metallic_bias=0.05,
-        specular_strength=1.25,
-        reflection_strength=1.35,
+        metalness=0.0,
     ),
 }
 
@@ -179,7 +170,7 @@ def ready() -> bool:
 
 def download_models(log=print) -> None:
     for label, repo, revision, target in (
-        ("Marigold IID Appearance v1-1 (Albedo / Roughness / Metallic)", IID_REPO, IID_REVISION, iid_dir()),
+        ("Marigold IID Appearance v1-1 (Albedo / Roughness / Metalness)", IID_REPO, IID_REVISION, iid_dir()),
         ("Marigold Normals v1-1 (Surface Normals)", NORMALS_REPO, NORMALS_REVISION, normals_dir()),
     ):
         target.mkdir(parents=True, exist_ok=True)

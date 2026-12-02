@@ -1,4 +1,4 @@
-"""Tests for the PBR Material Map Generator (analytical + AI-hybrid Marigold)."""
+"""Tests for the V-Ray for 3ds Max PBR Material Map Generator (Metallic / Roughness + DirectX Normals)."""
 from __future__ import annotations
 
 import os
@@ -33,21 +33,68 @@ def _synthetic_tileable_texture(size: int = 128) -> Image.Image:
     return Image.fromarray(arr, mode="RGB")
 
 
+def _raised_dome_image(size: int = 128) -> tuple[Image.Image, np.ndarray]:
+    """Smooth raised bump dome in center (bright peak, dark outer rim) + OpenGL normal ground truth."""
+    y, x = np.mgrid[0:size, 0:size].astype(np.float32)
+    cx = cy = (size - 1) * 0.5
+    dx = (x - cx) / (size * 0.30)
+    dy = (y - cy) / (size * 0.30)
+    r2 = dx * dx + dy * dy
+    h = np.exp(-1.5 * r2).astype(np.float32)
+    rgb = np.repeat(np.rint(h * 220.0 + 20.0).astype(np.uint8)[..., None], 3, axis=-1)
+
+    # Analytical OpenGL normal (+X right, +Y up, +Z out) for the raised dome:
+    # Right side (x > cx) faces +X (red); top side (y < cy) faces +Y (green in OpenGL, dark green in DirectX).
+    gx, gy = pbr_engine._scharr_gradients(h, seamless=False)
+    nx = -gx * 8.0
+    ny = gy * 8.0
+    nz = np.ones_like(nx)
+    inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
+    opengl_norm_rgb = np.clip(np.stack([nx * inv, ny * inv, nz * inv], axis=-1) * 0.5 + 0.5, 0.0, 1.0).astype(np.float32)
+    return Image.fromarray(rgb, mode="RGB"), opengl_norm_rgb
+
+
 class PbrMathAndEngineTests(unittest.TestCase):
-    def test_analytical_generates_exact_six_vray_maps_at_native_resolution(self):
+    def test_analytical_generates_exact_five_vray_metallic_roughness_maps(self):
         tex = _synthetic_tileable_texture(128)
         maps = pbr_engine.compute_pbr_maps(tex, seamless=True)
-        self.assertEqual(set(maps.keys()), {"color", "normal", "bump", "roughness", "specular", "reflection"})
-        self.assertNotIn("ao", maps)
+        self.assertEqual(set(maps.keys()), {"basecolor", "roughness", "metalness", "normal", "height"})
         for key, img in maps.items():
             self.assertEqual(img.size, (128, 128), key)
-        for rgb_key in ("color", "normal", "specular"):
+        for rgb_key in ("basecolor", "normal"):
             self.assertEqual(maps[rgb_key].mode, "RGB", rgb_key)
-        for gray_key in ("bump", "roughness", "reflection"):
+        for gray_key in ("roughness", "metalness", "height"):
             self.assertEqual(maps[gray_key].mode, "L", gray_key)
         # Tangent-space normal map Z channel must point outward (> 127)
         norm_arr = np.asarray(maps["normal"], dtype=np.float32)
         self.assertGreater(float(norm_arr[..., 2].mean()), 180.0)
+        # Default balanced preset is dielectric -> pure black metalness
+        self.assertEqual(int(np.asarray(maps["metalness"]).max()), 0)
+
+    def test_directx_normal_convention_red_right_green_down_for_raised_bump_analytical_and_ai(self):
+        # V-Ray for 3ds Max uses DirectX normals (-Y):
+        # On a raised bump, Right slope -> R > 128, Left slope -> R < 128,
+        # Bottom slope -> G > 128 (green DOWN), Top slope -> G < 128.
+        dome_img, opengl_norm = _raised_dome_image(128)
+        ana_norm = np.asarray(pbr_engine.compute_pbr_maps(dome_img)["normal"], dtype=np.float32)
+
+        ai_maps = {
+            "albedo": np.asarray(dome_img, dtype=np.float32) / 255.0,
+            "roughness": np.full((128, 128), 0.5, dtype=np.float32),
+            "metallic": np.zeros((128, 128), dtype=np.float32),
+            "normals": opengl_norm,
+        }
+        ai_norm = np.asarray(pbr_engine.compute_pbr_maps(dome_img, ai_maps=ai_maps)["normal"], dtype=np.float32)
+
+        for label, norm in (("analytical", ana_norm), ("ai", ai_norm)):
+            right_r = float(norm[60:68, 76:92, 0].mean())
+            left_r = float(norm[60:68, 36:52, 0].mean())
+            bottom_g = float(norm[76:92, 60:68, 1].mean())
+            top_g = float(norm[36:52, 60:68, 1].mean())
+            self.assertGreater(right_r, 140.0, label)
+            self.assertLess(left_r, 115.0, label)
+            self.assertGreater(bottom_g, 140.0, label)
+            self.assertLess(top_g, 115.0, label)
 
     def test_opengl_and_directx_flip_only_green_channel_and_directx_is_default(self):
         tex = _synthetic_tileable_texture(96)
@@ -64,10 +111,9 @@ class PbrMathAndEngineTests(unittest.TestCase):
     def test_seamless_mode_keeps_periodic_texture_edges_continuous(self):
         tex = _synthetic_tileable_texture(128)
         maps = pbr_engine.compute_pbr_maps(tex, seamless=True)
-        bump = np.asarray(maps["bump"], dtype=np.float32)
-        # Opposite borders on a periodic input should match closely
-        self.assertLess(float(np.abs(bump[:, 0] - bump[:, -1]).mean()), 12.0)
-        self.assertLess(float(np.abs(bump[0, :] - bump[-1, :]).mean()), 12.0)
+        height = np.asarray(maps["height"], dtype=np.float32)
+        self.assertLess(float(np.abs(height[:, 0] - height[:, -1]).mean()), 12.0)
+        self.assertLess(float(np.abs(height[0, :] - height[-1, :]).mean()), 12.0)
 
     def test_frankot_chellappa_recovers_height_from_normals(self):
         size = 64
@@ -100,7 +146,7 @@ class PbrMathAndEngineTests(unittest.TestCase):
         delit = pbr_engine.delight_color(lit, strength=0.8, seamless=False)
         self.assertLess(float(delit[..., 0].std()), float(lit[..., 0].std()) * 0.75)
 
-    def test_analytical_roughness_polarity_matches_pbr_roughness_without_edge_halos(self):
+    def test_analytical_roughness_polarity_matches_vray_use_roughness_without_edge_halos(self):
         # Bright smooth surface on left vs dark matte textured surface on right, with a sharp boundary.
         h, w = 128, 128
         rng = np.random.default_rng(7)
@@ -109,37 +155,26 @@ class PbrMathAndEngineTests(unittest.TestCase):
         arr[:, 64:] = np.clip(45 + rng.integers(-15, 16, (h, 64, 3)), 0, 255)  # dark rough matte surface
         img = Image.fromarray(arr, mode="RGB")
 
-        rough_maps = pbr_engine.compute_pbr_maps(img, roughness_bias=0.65, invert_roughness=False)
-        gloss_maps = pbr_engine.compute_pbr_maps(img, roughness_bias=0.65, invert_roughness=True)
-        r = np.asarray(rough_maps["roughness"], dtype=np.float32) / 255.0
-        g = np.asarray(gloss_maps["roughness"], dtype=np.float32) / 255.0
-
-        # Roughness: dark rough surface MUST be brighter (higher roughness) than bright smooth surface
+        maps = pbr_engine.compute_pbr_maps(img, roughness=0.65)
+        r = np.asarray(maps["roughness"], dtype=np.float32) / 255.0
+        # Roughness (VRayMtl Use roughness): dark rough surface MUST be brighter than bright smooth surface
         self.assertGreater(float(r[:, 72:].mean()), float(r[:, :56].mean()) + 0.15)
         self.assertGreater(float(r[:, 72:].mean()), 0.70)
-        # Glossiness (invert_roughness=True): exact complement, bright smooth > dark rough
-        self.assertGreater(float(g[:, :56].mean()), float(g[:, 72:].mean()) + 0.15)
-        self.assertLess(float(np.abs((r + g) - 1.0).max()), 0.02)
 
-    def test_analytical_bump_has_no_edge_halo_around_dark_recess(self):
-        # Uniform mid-bright wall with a sharp dark recessed doorway in the center.
-        # Wide-Gaussian subtraction would create a huge white halo on the wall right next to the recess.
+    def test_analytical_height_has_no_edge_halo_around_dark_recess(self):
         size = 128
         arr = np.full((size, size, 3), 170, dtype=np.uint8)
         arr[32:96, 32:96] = 35
         img = Image.fromarray(arr, mode="RGB")
 
-        bump = np.asarray(pbr_engine.compute_pbr_maps(img, seamless=False)["bump"], dtype=np.float32) / 255.0
-        wall_near_recess = float(bump[22:30, 40:88].mean())
-        wall_far = float(bump[4:12, 40:88].mean())
-        recess_center = float(bump[48:80, 48:80].mean())
-        # Wall right next to dark recess must NOT glow brighter than the rest of the uniform wall
+        height = np.asarray(pbr_engine.compute_pbr_maps(img, seamless=False)["height"], dtype=np.float32) / 255.0
+        wall_near_recess = float(height[22:30, 40:88].mean())
+        wall_far = float(height[4:12, 40:88].mean())
+        recess_center = float(height[48:80, 48:80].mean())
         self.assertLess(abs(wall_near_recess - wall_far), 0.06)
-        # Dark recess stays cleanly recessed below the surrounding wall
         self.assertLess(recess_center, wall_far - 0.50)
 
-    def test_screened_poisson_and_ai_bump_suppress_perspective_ramps_without_halos(self):
-        # 1. Screened-Poisson suppresses a giant linear perspective ramp while keeping surface tiles crisp
+    def test_screened_poisson_and_ai_height_suppress_perspective_ramps_without_halos(self):
         size = 128
         y, x = np.mgrid[0:size, 0:size].astype(np.float32)
         u = 2.0 * np.pi * x / size
@@ -155,10 +190,9 @@ class PbrMathAndEngineTests(unittest.TestCase):
         self.assertGreater(float(np.corrcoef(z_tiles.ravel(), z_rec.ravel())[0, 1]), 0.95)
         self.assertLess(abs(float(np.corrcoef(z_ramp.ravel(), z_rec.ravel())[0, 1])), 0.15)
 
-        # 2. AI-hybrid bump on an architectural doorway with grazing floor/soffit normals must stay halo-free
         arr = np.full((size, size, 3), 165, dtype=np.uint8)
-        arr[28:92, 32:96] = 35  # dark door
-        arr[92:120, 32:96] = 185  # bright floor threshold
+        arr[28:92, 32:96] = 35
+        arr[92:120, 32:96] = 185
         img = Image.fromarray(arr, mode="RGB")
         anx = np.zeros((size, size), dtype=np.float32)
         any_ = np.zeros((size, size), dtype=np.float32)
@@ -172,61 +206,54 @@ class PbrMathAndEngineTests(unittest.TestCase):
         ai_maps = {
             "albedo": arr.astype(np.float32) / 255.0,
             "roughness": np.full((size, size), 0.6, dtype=np.float32),
-            "metallic": np.full((size, size), 0.05, dtype=np.float32),
+            "metallic": np.full((size, size), 0.04, dtype=np.float32),
             "normals": norm * 0.5 + 0.5,
         }
-        ai_bump = np.asarray(pbr_engine.compute_pbr_maps(img, seamless=False, ai_maps=ai_maps)["bump"], dtype=np.float32) / 255.0
-        # Top edge must not glow white above wall baseline, and recessed door must stay dark
-        self.assertLess(abs(float(ai_bump[2:10, 40:88].mean()) - float(ai_bump[40:80, 4:16].mean())), 0.08)
-        self.assertLess(float(ai_bump[40:80, 44:84].mean()), float(ai_bump[40:80, 4:16].mean()) - 0.45)
+        ai_out = pbr_engine.compute_pbr_maps(img, seamless=False, ai_maps=ai_maps)
+        ai_height = np.asarray(ai_out["height"], dtype=np.float32) / 255.0
+        self.assertLess(abs(float(ai_height[2:10, 40:88].mean()) - float(ai_height[40:80, 4:16].mean())), 0.08)
+        self.assertLess(float(ai_height[40:80, 44:84].mean()), float(ai_height[40:80, 4:16].mean()) - 0.45)
+        # AI diffusion floor noise (<0.08) is gated to pure black for dielectric surfaces
+        self.assertEqual(int(np.asarray(ai_out["metalness"]).max()), 0)
 
-    def test_metal_preset_is_more_reflective_and_less_rough_than_stone(self):
+    def test_metal_preset_is_metallic_and_smoother_than_stone(self):
         tex = _synthetic_tileable_texture(96)
         stone = pbr_artifacts.PRESETS["stone"]
         metal = pbr_artifacts.PRESETS["metal"]
         stone_maps = pbr_engine.compute_pbr_maps(
             tex,
-            roughness_bias=stone.roughness_bias,
-            metallic_bias=stone.metallic_bias,
-            specular_strength=stone.specular_strength,
-            reflection_strength=stone.reflection_strength,
+            roughness=stone.roughness,
+            roughness_contrast=stone.roughness_contrast,
+            metalness=stone.metalness,
         )
         metal_maps = pbr_engine.compute_pbr_maps(
             tex,
-            roughness_bias=metal.roughness_bias,
-            metallic_bias=metal.metallic_bias,
-            specular_strength=metal.specular_strength,
-            reflection_strength=metal.reflection_strength,
+            roughness=metal.roughness,
+            roughness_contrast=metal.roughness_contrast,
+            metalness=metal.metalness,
         )
         self.assertLess(
             float(np.asarray(metal_maps["roughness"]).mean()),
             float(np.asarray(stone_maps["roughness"]).mean()),
         )
-        self.assertGreater(
-            float(np.asarray(metal_maps["reflection"]).mean()),
-            float(np.asarray(stone_maps["reflection"]).mean()),
-        )
-        self.assertGreater(
-            float(np.asarray(metal_maps["specular"]).mean()),
-            float(np.asarray(stone_maps["specular"]).mean()),
-        )
+        self.assertEqual(int(np.asarray(stone_maps["metalness"]).max()), 0)
+        self.assertGreater(float(np.asarray(metal_maps["metalness"]).mean()), 180.0)
 
     def test_ai_hybrid_fusion_combines_ai_maps_with_native_resolution(self):
         tex = _synthetic_tileable_texture(128)
         ai_maps = {
             "albedo": np.full((64, 64, 3), [0.6, 0.4, 0.3], dtype=np.float32),
             "roughness": np.full((64, 64), 0.35, dtype=np.float32),
-            "metallic": np.full((64, 64), 0.80, dtype=np.float32),
+            "metallic": np.full((64, 64), 0.85, dtype=np.float32),
             "normals": np.full((64, 64, 3), [0.5, 0.5, 1.0], dtype=np.float32),
         }
         maps = pbr_engine.compute_pbr_maps(tex, ai_maps=ai_maps, detail_preserve=0.6)
-        self.assertEqual(maps["color"].size, (128, 128))
+        self.assertEqual(maps["basecolor"].size, (128, 128))
         self.assertEqual(maps["normal"].size, (128, 128))
-        self.assertGreater(float(np.asarray(maps["reflection"]).mean()), 120.0)
-        # High-frequency detail must survive fusion (non-uniform output)
-        self.assertGreater(float(np.asarray(maps["color"], dtype=np.float32).std()), 2.0)
+        self.assertGreater(float(np.asarray(maps["metalness"]).mean()), 190.0)
+        self.assertGreater(float(np.asarray(maps["basecolor"], dtype=np.float32).std()), 2.0)
 
-    def test_generate_pbr_writes_six_pngs_and_zip_pack_without_ao(self):
+    def test_generate_pbr_writes_five_vray_pngs_and_zip_pack(self):
         tex = _synthetic_tileable_texture(64)
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "outputs"
@@ -242,10 +269,16 @@ class PbrMathAndEngineTests(unittest.TestCase):
                     self.assertTrue(res.paths[key].is_file(), key)
                 with zipfile.ZipFile(res.zip_path) as zf:
                     names = set(zf.namelist())
-                    self.assertEqual(len(names), 6)
-                    for key in pbr_engine.MAP_ORDER:
-                        self.assertIn(f"brick_wall_{key}.png", names)
-                    self.assertNotIn("brick_wall_ao.png", names)
+                    self.assertEqual(
+                        names,
+                        {
+                            "brick_wall_basecolor.png",
+                            "brick_wall_roughness.png",
+                            "brick_wall_metalness.png",
+                            "brick_wall_normal.png",
+                            "brick_wall_height.png",
+                        },
+                    )
 
     def test_ai_mode_raises_helpful_error_when_not_installed(self):
         tex = _synthetic_tileable_texture(32)
@@ -265,28 +298,37 @@ class PbrIntegrationTests(unittest.TestCase):
         self.assertIn("engine_pbr", inv_keys)
         self.assertIn("pbr_models", inv_keys)
 
-    def test_pbr_tab_builds_cleanly_with_zero_accordions_and_directx_default(self):
+    def test_pbr_tab_is_pragmatic_vray_ui_with_zero_accordions_and_no_confusing_toggles(self):
         with gr.Blocks() as demo:
             pbr_tab.build_pbr_tab()
         accordions = [b for b in demo.blocks.values() if isinstance(b, gr.Accordion)]
         self.assertEqual(accordions, [])
         by_id = {getattr(b, "elem_id", None): b for b in demo.blocks.values()}
-        self.assertEqual(by_id["pbr-normal-format"].value, "directx")
         self.assertFalse(by_id["pbr-seamless"].value)
         for expected_id in (
             "pbr-mode",
             "pbr-source",
-            "pbr-out-color",
-            "pbr-out-normal",
-            "pbr-out-bump",
+            "pbr-preset",
+            "pbr-seamless",
+            "pbr-out-basecolor",
             "pbr-out-roughness",
-            "pbr-out-specular",
-            "pbr-out-reflection",
+            "pbr-out-metalness",
+            "pbr-out-normal",
+            "pbr-out-height",
             "pbr-zip",
         ):
             self.assertIn(expected_id, by_id)
+        # Confusing / double-negation / non-metallic-roughness controls must stay removed
+        for removed_id in (
+            "pbr-invert-roughness",
+            "pbr-invert-bump",
+            "pbr-normal-format",
+            "pbr-out-specular",
+            "pbr-out-reflection",
+        ):
+            self.assertNotIn(removed_id, by_id)
 
-    def test_generate_pbr_stream_returns_paths_with_original_filename_prefix_and_glossiness(self):
+    def test_generate_pbr_stream_returns_five_prefixed_vray_maps_and_zip(self):
         tex = _synthetic_tileable_texture(64)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -302,32 +344,26 @@ class PbrIntegrationTests(unittest.TestCase):
                         str(src),
                         "analytical",
                         0.45,
-                        1.0,
-                        1.8,
                         0.60,
-                        0.55,
+                        1.8,
                         1.0,
-                        0.10,
+                        0.65,
                         1.0,
-                        1.0,
-                        True,
-                        "directx",
+                        0.0,
                         False,
-                        True,
                     )
                 )
             self.assertTrue(updates)
             final = updates[-1]
-            status_text, c_path, n_path, b_path, r_path, s_path, refl_path, z_path, log_text = final
+            status_text, bc_path, r_path, m_path, n_path, h_path, z_path, log_text = final
             self.assertEqual(status_text, "Completed.")
             self.assertIn("Done in", log_text)
             for suffix, path_str in (
-                ("color", c_path),
+                ("basecolor", bc_path),
+                ("roughness", r_path),
+                ("metalness", m_path),
                 ("normal", n_path),
-                ("bump", b_path),
-                ("glossiness", r_path),
-                ("specular", s_path),
-                ("reflection", refl_path),
+                ("height", h_path),
             ):
                 p = Path(path_str)
                 self.assertTrue(p.is_file(), suffix)
@@ -336,11 +372,16 @@ class PbrIntegrationTests(unittest.TestCase):
             self.assertTrue(zp.is_file())
             self.assertTrue(zp.name.startswith("terracotta_roof_pbr_"))
             with zipfile.ZipFile(zp) as zf:
-                names = set(zf.namelist())
-                self.assertEqual(len(names), 6)
-                self.assertIn("terracotta_roof_color.png", names)
-                self.assertIn("terracotta_roof_glossiness.png", names)
-                self.assertNotIn("terracotta_roof_ao.png", names)
+                self.assertEqual(
+                    set(zf.namelist()),
+                    {
+                        "terracotta_roof_basecolor.png",
+                        "terracotta_roof_roughness.png",
+                        "terracotta_roof_metalness.png",
+                        "terracotta_roof_normal.png",
+                        "terracotta_roof_height.png",
+                    },
+                )
 
 
 if __name__ == "__main__":
