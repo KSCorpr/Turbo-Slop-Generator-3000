@@ -28,13 +28,17 @@ def _status_text(
     enc_key: str,
     vae_key: str,
     hires_upscaler_key: str = catalog.DEFAULT_HIRES_UPSCALER,
+    adapter_key: str = catalog.DEFAULT_ADAPTER,
 ) -> str:
     files = catalog.resolve_files(diff_key, enc_key, vae_key)
     missing = [k for k, v in files.items() if v is None]
     if hires_upscaler_key != catalog.DEFAULT_HIRES_UPSCALER:
         if catalog.resolve_hires_upscaler(hires_upscaler_key) is None:
             missing.append("hires_upscaler")
-    if catalog.ready(diff_key, enc_key, vae_key) and "hires_upscaler" not in missing:
+    if adapter_key != catalog.DEFAULT_ADAPTER:
+        if catalog.resolve_adapter(adapter_key) is None:
+            missing.append("adapter")
+    if catalog.ready(diff_key, enc_key, vae_key) and "hires_upscaler" not in missing and "adapter" not in missing:
         return "✅ **Selected H3 Video weights are installed and ready.**"
     return (
         f"⚠️ **Missing components ({', '.join(missing)})** — click "
@@ -94,11 +98,10 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
 
     with gr.Tab("🎬 MiniMax H3 Video", id=tab_id):
         gr.Markdown(
-            "### MiniMax H3 Video & HyperFlow H3 Flash (Video + Stereo Audio)\n"
-            "Runs locally via `sd-cli --mode vid_gen` with **auto-fit RAM offload**, "
-            "**spatial + temporal VAE tiling**, and **attention chunk budgeting** tuned for "
-            "**11–12 GB GPUs (RTX 2080 Ti / RTX 3060) + 64 GB RAM**. "
-            "HyperFlow H3 Flash generates synchronized 24 fps video + stereo audio in **4–8 steps**; "
+            "### MiniMax H3 Video · HyperFlow H3 Flash & pi-H3 1.5 (Video + Stereo Audio)\n"
+            "Runs locally via `sd-cli` with **auto-fit GPU/RAM/disk residency**, **Flash Attention** across DiT + TE + VAE, "
+            "**spatial + temporal VAE tiling**, and **attention chunk budgeting** tuned for **11–12 GB GPUs + 64 GB RAM**. "
+            "Use **HyperFlow H3 Flash** (4–8 steps) or **Base FL2VA + pi-H3 1.5** (2–4 steps via DGL, build 1158+); "
             "shared MiniMax H3 Image text encoders are reused without duplicating disk space."
         )
 
@@ -123,6 +126,13 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                     value=vae_default,
                     label="Video VAE",
                     elem_id="h3v-vae",
+                    scale=2,
+                )
+                adapter = gr.Dropdown(
+                    list(catalog.ADAPTER_CHOICES),
+                    value=catalog.DEFAULT_ADAPTER,
+                    label="Speed adapter (pi-H3 1.5)",
+                    elem_id="h3v-adapter",
                     scale=2,
                 )
             with gr.Row():
@@ -286,13 +296,13 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                     elem_classes="log-box",
                 )
 
-        def _refresh_ready(diff_k, enc_k, vae_k, up_k):
-            return _status_text(diff_k, enc_k, vae_k, up_k)
+        def _refresh_ready(diff_k, enc_k, vae_k, up_k, ad_k):
+            return _status_text(diff_k, enc_k, vae_k, up_k, ad_k)
 
-        for dd in (diffusion, encoder, vae, hires_upscaler):
+        for dd in (diffusion, encoder, vae, hires_upscaler, adapter):
             dd.change(
                 _refresh_ready,
-                inputs=[diffusion, encoder, vae, hires_upscaler],
+                inputs=[diffusion, encoder, vae, hires_upscaler, adapter],
                 outputs=[ready_md],
                 queue=False,
             )
@@ -306,17 +316,17 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
             _reuse, inputs=[last_seed_state], outputs=[seed, status], queue=False
         )
 
-        def install_h3_video(diff_k, enc_k, vae_k, up_k):
+        def install_h3_video(diff_k, enc_k, vae_k, up_k, ad_k):
             for state, _, text in _stream_runner(
                 lambda report: catalog.download_pack(
-                    diff_k, enc_k, vae_k, hires_upscaler_key=up_k, log=report
+                    diff_k, enc_k, vae_k, hires_upscaler_key=up_k, adapter_key=ad_k, log=report
                 )
             ):
-                yield state, text, _status_text(diff_k, enc_k, vae_k, up_k)
+                yield state, text, _status_text(diff_k, enc_k, vae_k, up_k, ad_k)
 
         install_btn.click(
             install_h3_video,
-            inputs=[diffusion, encoder, vae, hires_upscaler],
+            inputs=[diffusion, encoder, vae, hires_upscaler, adapter],
             outputs=[status, log, ready_md],
             **widgets.GPU_QUEUE,
         )
@@ -326,6 +336,7 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
             diff_k,
             enc_k,
             vae_k,
+            ad_k,
             res_str,
             frame_count,
             steps_v,
@@ -364,6 +375,7 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                         diffusion_key=diff_k,
                         encoder_key=enc_k,
                         vae_key=vae_k,
+                        adapter_key=ad_k,
                         width=int(w_s),
                         height=int(h_s),
                         video_frames=int(frame_count),
@@ -403,6 +415,7 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                 diffusion,
                 encoder,
                 vae,
+                adapter,
                 res_preset,
                 frames,
                 steps,

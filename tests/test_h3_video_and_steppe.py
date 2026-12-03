@@ -35,7 +35,7 @@ class H3ImageNewWeightsTests(unittest.TestCase):
         vae_comp = next(c for c in model_default.components if c.role == "vae")
         self.assertEqual(len(diff_comp.selectable), 2)
         self.assertEqual(diff_comp.alternatives, ())
-        self.assertEqual(len(enc_comp.alternatives), 2)  # default + 1 alternative
+        self.assertEqual(len(enc_comp.alternatives), 3)  # default INT8 + W4A8 + 32B Q4_K_M
         self.assertEqual(vae_comp.alternatives, ())
 
         for selected in (
@@ -45,6 +45,10 @@ class H3ImageNewWeightsTests(unittest.TestCase):
             prefs = {"model_files": {"minimax-h3-image": {"diffusion": selected}}}
             comp = next(c for c in registry.get_base_model("minimax-h3-image", prefs).components if c.role == "diffusion")
             self.assertEqual((comp.repo, comp.requested()), ("Comfy-Org/MiniMax-H3-Image", selected))
+
+        prefs_w4a8_enc = {"model_files": {"minimax-h3-image": {"text_encoder": "text_encoders/p-h3-image_text_encoder_w4a8.safetensors"}}}
+        enc_sel = next(c for c in registry.get_base_model("minimax-h3-image", prefs_w4a8_enc).components if c.role == "text_encoder")
+        self.assertEqual((enc_sel.repo, enc_sel.requested()), ("PrunaAI/P-H3-Image-Comfy", "text_encoders/p-h3-image_text_encoder_w4a8.safetensors"))
 
         for comp in model_default.components:
             p = settings.model_repo_dir(comp.repo) / comp.requested()
@@ -151,7 +155,7 @@ class MiniMaxH3VideoTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--hires-height") + 1], "672")
         self.assertTrue(out_path.with_suffix(".txt").is_file())
 
-    def test_learned_3d_upscaler_lightvae_and_linear_type_i8(self):
+    def test_learned_3d_upscaler_lightvae_linear_type_i8_and_modern_flash_attn(self):
         self.assertIn("hyperflow-ref2va-q5", h3_video.DIFFUSION_VARIANTS)
         self.assertIn("h3-fl2va-w4a8", h3_video.DIFFUSION_VARIANTS)
         self.assertIn("lightvae-int8", h3_video.VIDEO_VAE_VARIANTS)
@@ -169,8 +173,8 @@ class MiniMaxH3VideoTests(unittest.TestCase):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(b"weights")
 
-        self.manifest.write_text('{"tag":"master-1154-3d0df00"}', encoding="utf-8")
-        flags = self.help_flags + " --hires-upscalers-dir --linear-type"
+        self.manifest.write_text('{"tag":"master-1187-5fdf590"}', encoding="utf-8")
+        flags = self.help_flags + " --hires-upscalers-dir --linear-type --flash-attn"
         ref_img = self.root / "ref.png"
         Image.new("RGB", (64, 64), (100, 120, 140)).save(ref_img)
 
@@ -199,6 +203,93 @@ class MiniMaxH3VideoTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--hires-upscaler") + 1], h3_video.entry_path(up_entry).stem)
         self.assertEqual(cmd[cmd.index("--hires-upscalers-dir") + 1], str(h3_video.entry_path(up_entry).parent))
         self.assertEqual(cmd[cmd.index("--linear-type") + 1], "dit=i8")
+        # Modern sd.cpp emits --flash-attn on instead of deprecated --diffusion-fa
+        self.assertEqual(cmd[cmd.index("--flash-attn") + 1], "on")
+        self.assertNotIn("--diffusion-fa", cmd)
+
+    def test_pi_h3_1_5_adapter_runs_via_dgl_with_first_last_frame_and_build_guard(self):
+        from scripts import maintenance
+
+        self.assertIn(settings.model_repo_dir("Lakonik/pi-H3").name, maintenance._expected_model_dirs())
+        adapter_entry = h3_video.ADAPTER_VARIANTS["pi-h3-1.5-4step"]
+        assert adapter_entry is not None
+        for entry in (
+            h3_video.DIFFUSION_VARIANTS["h3-fl2va-q4"],
+            h3_video.ENCODER_VARIANTS["p-h3-w4a8"],
+            h3_video.VIDEO_VAE_VARIANTS["sol-int8"],
+            h3_video.AUDIO_VAE,
+            adapter_entry,
+        ):
+            p = h3_video.entry_path(entry)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"weights")
+
+        # Rejects HyperFlow Flash with pi-H3 1.5
+        with self.assertRaisesRegex(ValueError, "Base FL2VA"):
+            h3v_engine.generate_video(
+                prompt="test",
+                diffusion_key="hyperflow-fl2va-q4",
+                adapter_key="pi-h3-1.5-4step",
+            )
+
+        # Rejects old engine (< 1158)
+        self.manifest.write_text('{"tag":"master-1154-3d0df00"}', encoding="utf-8")
+        with self.assertRaisesRegex(sdcpp.EngineError, "1158"):
+            h3v_engine.generate_video(
+                prompt="test",
+                diffusion_key="h3-fl2va-q4",
+                encoder_key="p-h3-w4a8",
+                vae_key="sol-int8",
+                adapter_key="pi-h3-1.5-4step",
+            )
+
+        # Succeeds on build 1187 with DGL script + First/Last frame
+        self.manifest.write_text('{"tag":"master-1187-5fdf590"}', encoding="utf-8")
+        flags = self.help_flags + " --script --dgl-arg --linear-type --flash-attn"
+        first_img = self.root / "first.png"
+        last_img = self.root / "last.png"
+        Image.new("RGB", (64, 64), (10, 20, 30)).save(first_img)
+        Image.new("RGB", (64, 64), (200, 210, 220)).save(last_img)
+
+        captured_script = {}
+
+        def fake_dgl_run(cmd, **kwargs):
+            script_path = Path(cmd[cmd.index("--script") + 1])
+            text = script_path.read_text(encoding="utf-8")
+            captured_script["text"] = text
+            for line in text.splitlines():
+                if line.strip().startswith("output_path = "):
+                    out_p = Path(json.loads(line.split("=", 1)[1].strip()))
+                    out_p.write_bytes(b"fake-pih3-mp4")
+                    break
+
+        with patch.object(sdcpp, "binary_help", return_value=flags):
+            with patch.object(sdcpp, "run", side_effect=fake_dgl_run) as run:
+                out_path, used_seed = h3v_engine.generate_video(
+                    prompt="A red fox running in snow",
+                    diffusion_key="h3-fl2va-q4",
+                    encoder_key="p-h3-w4a8",
+                    vae_key="sol-int8",
+                    adapter_key="pi-h3-1.5-4step",
+                    init_image=first_img,
+                    end_image=last_img,
+                    seed=99,
+                    int8_gguf_gemm=True,
+                )
+        self.assertTrue(out_path.is_file())
+        self.assertEqual(used_seed, 99)
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("-M") + 1], "dgl")
+        self.assertIn("--auto-fit", cmd)
+        script = captured_script["text"]
+        self.assertIn("weights_override = ", script)
+        self.assertIn("apply_lora(base_model, load_lora(adapter_path), weight = 1.0)", script)
+        self.assertIn('flash_attn_mode = "on"', script)
+        self.assertIn('linear_type = "i8"', script)
+        self.assertIn("keyframe_indices = [0, frames - 1]", script)
+        self.assertIn("0.7142857143", script)
+        self.assertIn("trim_audio = true", script)
+        self.assertIn("Adapter: pi-h3-1.5-4step", out_path.with_suffix(".txt").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

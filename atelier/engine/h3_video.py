@@ -12,7 +12,9 @@ Tuned for 11-12 GB NVIDIA GPUs paired with 64 GB system RAM (e.g. RTX 2080 Ti
 """
 from __future__ import annotations
 
+import json
 import random
+import tempfile
 import time
 from pathlib import Path
 from typing import Callable
@@ -47,6 +49,12 @@ HYPERFLOW_SIGMAS: dict[int, str] = {
     4: "hyperflow-h3-flash-4",
     6: "hyperflow-h3-flash-6",
     8: "hyperflow-h3-flash-8",
+}
+
+# pi-H3 1.5 official schedule: max_raw_t=1.0, final_step_size_scale=0.5 (video shift 12, audio shift 3).
+PI_H3_1_5_RAW_SIGMAS: dict[str, tuple[int, tuple[float, ...]]] = {
+    "pi-h3-1.5-4step": (4, (1.0, 0.7142857143, 0.4285714286, 0.1428571429, 0.0)),
+    "pi-h3-1.5-2step": (2, (1.0, 0.3333333333, 0.0)),
 }
 
 
@@ -112,7 +120,12 @@ def memory_plan(
     }
 
 
-def _check_engine(sd_cli: Path, entries: list[catalog.WeightEntry]) -> None:
+def _check_engine(
+    sd_cli: Path,
+    entries: list[catalog.WeightEntry],
+    *,
+    require_dgl: bool = False,
+) -> None:
     required_build = max(e.min_build for e in entries)
     build = gen_engine._engine_build_number()
     if build is not None and build < required_build:
@@ -121,12 +134,161 @@ def _check_engine(sd_cli: Path, entries: list[catalog.WeightEntry]) -> None:
             "Run update.bat (or ./update.sh on Linux/Mac)."
         )
     known = sdcpp.supported_options(sd_cli)
-    for flag in ("--audio-vae", "--video-frames"):
-        if flag not in known:
+    if require_dgl:
+        if "--script" not in known:
             raise sdcpp.EngineError(
-                f"MiniMax H3 Video requires a newer sd.cpp engine with {flag}. "
+                "pi-H3 1.5 adapters require a newer sd.cpp engine with DGL (`--script`, build 1158+). "
                 "Run update.bat (or ./update.sh on Linux/Mac)."
             )
+    else:
+        for flag in ("--audio-vae", "--video-frames"):
+            if flag not in known:
+                raise sdcpp.EngineError(
+                    f"MiniMax H3 Video requires a newer sd.cpp engine with {flag}. "
+                    "Run update.bat (or ./update.sh on Linux/Mac)."
+                )
+
+
+def build_pi_h3_dgl_script(
+    *,
+    model_path: Path,
+    adapter_path: Path,
+    text_path: Path,
+    vae_path: Path,
+    audio_vae_path: Path,
+    output_path: Path,
+    prompt: str,
+    width: int,
+    height: int,
+    frames: int,
+    seed: int,
+    raw_sigmas: tuple[float, ...],
+    init_image: Path | None = None,
+    end_image: Path | None = None,
+    model_args: str = "",
+    linear_type: str = "",
+    sage_attn: bool = False,
+    temporal_tiling: bool = True,
+) -> str:
+    """Render an sd.cpp DGL script for pi-H3 1.5 (2-step / 4-step T2VA & FL2VA)."""
+    q = lambda value: json.dumps(str(value))
+    raw_vec = ", ".join(f"{x:.10g}" for x in raw_sigmas)
+    dit_opts = [
+        'family = "minimax_h3"',
+        'params_backend = "cpu"',
+        f"weights_override = {q(adapter_path)}",
+        'flash_attn_mode = "on"',
+    ]
+    if model_args:
+        dit_opts.append(f"model_args = {q(model_args)}")
+    if linear_type == "dit=i8":
+        dit_opts.append('linear_type = "i8"')
+    if sage_attn:
+        dit_opts.append("sage_attn = true")
+
+    helper_fns = ""
+    cond_lines: list[str] = []
+    media_exprs: list[str] = []
+    ref_latents_exprs: list[str] = []
+    key_indices: list[str] = []
+
+    if init_image or end_image:
+        helper_fns = """
+fn guide_pixels(image, width, height) {
+    pixels = image::to_f32(image, channels = 3)
+    shape = tensor::shape(pixels)
+    crop_width = math::min(shape[0], math::floor(shape[1] * width / height))
+    crop_height = math::min(shape[1], math::floor(shape[0] * height / width))
+    start = [math::floor((shape[0] - crop_width) / 2), math::floor((shape[1] - crop_height) / 2)]
+    cropped = tensor::crop(pixels, axes = [0, 1], start = start, size = [crop_width, crop_height])
+    return tensor::unsqueeze(tensor::interpolate(cropped, size = [width, height], axes = [0, 1], mode = "lanczos"), axis = 2)
+}
+
+fn h3_reference_noise(latent, seed) {
+    noise_rng = make_rng("cpu", seed = seed)
+    return tensor::lerp(latent, tensor::randn_like(latent, rng = noise_rng), 0.001)
+}
+"""
+        if init_image:
+            cond_lines += [
+                f"    first_pixels = guide_pixels(image::load({q(init_image)}), width, height)",
+                "    first_latent = h3_reference_noise(vae_to_dit_latents(vae, vae_encode(vae, first_pixels, rng = rng, tiling = vae_tiling)), seed)",
+            ]
+            media_exprs.append("first_pixels[:, :, 0]")
+            ref_latents_exprs.append("first_latent")
+            key_indices.append("0")
+        if end_image:
+            cond_lines += [
+                f"    last_pixels = guide_pixels(image::load({q(end_image)}), width, height)",
+                "    last_latent = h3_reference_noise(vae_to_dit_latents(vae, vae_encode(vae, last_pixels, rng = rng, tiling = vae_tiling)), seed + 1)",
+            ]
+            media_exprs.append("last_pixels[:, :, 0]")
+            ref_latents_exprs.append("last_latent")
+            key_indices.append("frames - 1")
+
+    cond_block = ("\n".join(cond_lines) + "\n") if cond_lines else ""
+    media_arg = f", media = [{', '.join(media_exprs)}]" if media_exprs else ""
+    pred_refs = (
+        f", ref_latents = [{', '.join(ref_latents_exprs)}], keyframe_indices = [{', '.join(key_indices)}]"
+        if ref_latents_exprs
+        else ""
+    )
+    temp_flag = "true" if temporal_tiling else "false"
+
+    return f"""# version: 0.0.0
+# Auto-generated MiniMax H3 pi-H3 1.5 script (T2VA / FL2VA)
+
+var {{
+    model_path = {q(model_path)}
+    adapter_path = {q(adapter_path)}
+    text_path = {q(text_path)}
+    vae_path = {q(vae_path)}
+    audio_vae_path = {q(audio_vae_path)}
+    output_path = {q(output_path)}
+    prompt = {q(prompt)}
+    seed = {int(seed)}
+    width = {int(width)}
+    height = {int(height)}
+    frames = {int(frames)}
+    fps = {int(FPS)}
+}}
+{helper_fns}
+fn main() {{
+    base_model = load_dit(model_path, {", ".join(dit_opts)})
+    model = apply_lora(base_model, load_lora(adapter_path), weight = 1.0)
+    text = load_text_encoder(text_path, family = "minimax_h3", params_backend = "cpu", flash_attn_mode = "on")
+    vae = load_vae(vae_path, family = "minimax_h3", params_backend = "cpu", flash_attn_mode = "on")
+    audio_vae = load_audio_vae(audio_vae_path, family = "minimax_h3", params_backend = "cpu")
+    vae_tiling = tiling(enabled = true, temporal_tiling = {temp_flag})
+
+    rng = make_rng("cpu", seed = seed)
+    video_shape = latent_shape(vae, width = width, height = height, frames = frames)
+    audio_shape = audio_latent_shape(audio_vae, frames = frames, fps = fps)
+    audio_count = math::product(audio_shape)
+    plane_size = video_shape[0] * video_shape[1] * video_shape[2]
+    tail_channels = math::ceil_div(audio_count, plane_size)
+    tail_shape = [video_shape[0], video_shape[1], video_shape[2], tail_channels, 1]
+{cond_block}    condition = encode_prompt(text, prompt, width = width, height = height{media_arg})
+    predict = predictor(model, condition, audio_length = audio_shape[0], video_sigma_shift = 12, audio_sigma_shift = 3{pred_refs})
+    raw = tensor::vector([{raw_vec}], dtype = "f32")
+    sigmas = tensor::div(tensor::mul(raw, 12), tensor::affine(raw, scale = 11, offset = 1))
+    video_noise = tensor::randn_like(tensor::zeros(video_shape), rng = rng)
+    audio_noise = tensor::randn_like(tensor::zeros([audio_count]), rng = rng)
+    audio_carrier = tensor::mul(audio_noise, 4 - 3 * sigmas[0])
+    audio_tail = tensor::pad(audio_carrier, [0, plane_size * tail_channels - audio_count])
+    start = tensor::concat([video_noise, tensor::reshape(audio_tail, tail_shape)], axis = 3)
+    latent = sample(start, sigmas, predict = predict, method = "euler", rng = rng)
+
+    video_latent = latent[:, :, :video_shape[2], :video_shape[3]]
+    output_frames = vae_decode(vae, dit_to_vae_latents(vae, video_latent), tiling = vae_tiling)
+    tail = latent[:, :, :, video_shape[3]:]
+    sound = tensor::reshape(tail, [tensor::numel(tail)])
+    sound_latent = tensor::div(tensor::reshape(sound[:audio_count], audio_shape), 4)
+    audio = audio_vae_decode(audio_vae, sound_latent)
+    video::save(output_path, {{frames = output_frames, fps_num = fps, fps_den = 1}}, audio = audio, trim_audio = true)
+    return {{video = {{frames = output_frames, fps_num = fps, fps_den = 1}}, audio = audio}}
+}}
+"""
 
 
 def generate_video(
@@ -135,6 +297,7 @@ def generate_video(
     diffusion_key: str = catalog.DEFAULT_DIFFUSION,
     encoder_key: str = catalog.DEFAULT_ENCODER,
     vae_key: str = catalog.DEFAULT_VAE,
+    adapter_key: str = catalog.DEFAULT_ADAPTER,
     width: int = 864,
     height: int = 480,
     video_frames: int = 56,
@@ -155,7 +318,7 @@ def generate_video(
     int8_gguf_gemm: bool = True,
     log: Callable[[str], None] | None = None,
 ) -> tuple[Path, int]:
-    """Generate a MiniMax H3 MP4 video (with stereo audio) via `sd-cli --mode vid_gen`."""
+    """Generate a MiniMax H3 MP4/AVI video (with stereo audio) via `sd-cli`."""
     clean_prompt = (prompt or "").strip()
     if not clean_prompt:
         raise ValueError("Enter a video prompt first.")
@@ -173,15 +336,31 @@ def generate_video(
         raise ValueError("Choose listed MiniMax H3 Video weights.")
     if hires_upscaler not in catalog.HIRES_UPSCALER_VARIANTS:
         raise ValueError(f"Unknown MiniMax H3 hires upscaler: {hires_upscaler}")
+    if adapter_key not in catalog.ADAPTER_VARIANTS:
+        raise ValueError(f"Unknown MiniMax H3 speed adapter: {adapter_key}")
+
+    adapter_entry = catalog.ADAPTER_VARIANTS[adapter_key]
+    use_pi_h3 = adapter_entry is not None
+    if use_pi_h3:
+        if diff_entry.hyperflow or diff_entry.kind != "fl2va":
+            raise ValueError(
+                "pi-H3 1.5 adapters require a MiniMax H3 Base FL2VA checkpoint "
+                "(Pruned W4A8 or Pruned Q4_K_M), not HyperFlow Flash or Ref2VA."
+            )
 
     upscaler_entry = catalog.HIRES_UPSCALER_VARIANTS[hires_upscaler]
     needed_entries = [diff_entry, enc_entry, vae_entry, catalog.AUDIO_VAE]
-    if hires_enable and not (init_image or end_image) and upscaler_entry is not None:
+    if adapter_entry is not None:
+        needed_entries.append(adapter_entry)
+    if not use_pi_h3 and hires_enable and not (init_image or end_image) and upscaler_entry is not None:
         needed_entries.append(upscaler_entry)
-    _check_engine(sd_cli, needed_entries)
+    _check_engine(sd_cli, needed_entries, require_dgl=use_pi_h3)
 
     files = catalog.resolve_files(diffusion_key, encoder_key, vae_key)
     missing = [role for role, path in files.items() if path is None]
+    adapter_path = catalog.resolve_adapter(adapter_key) if adapter_entry is not None else None
+    if adapter_entry is not None and adapter_path is None:
+        missing.append("adapter")
     if missing:
         raise sdcpp.EngineError(
             f"Missing MiniMax H3 Video weights ({', '.join(missing)}). "
@@ -207,6 +386,91 @@ def generate_video(
         s = -1
     if s < 0:
         s = random.randint(0, 2**31 - 1)
+
+    prefs = settings.load_prefs()
+    plan = memory_plan(sd_cli, prefs, attn_chunk_budget=attn_chunk_budget)
+
+    linear_type = ""
+    if int8_gguf_gemm:
+        gpus = hardware.detect_gpus()
+        sel_gpu = next((g for g in gpus if g.index == plan["gpu_index"]), None)
+        if sel_gpu is None:
+            sel_gpu = hardware.auto_profile().gpu
+        if (sel_gpu is None or sel_gpu.tensor_cores) and sdcpp.gguf_supports_linear_i8(
+            files["diffusion"], sd_cli, gen_engine._engine_build_number()
+        ):
+            linear_type = "dit=i8"
+
+    settings.ensure_dirs()
+
+    if use_pi_h3:
+        pi_steps, raw_sigmas = PI_H3_1_5_RAW_SIGMAS[adapter_key]
+        out_path = sdcpp.unique_output("h3-video-pih3", "mp4")
+        if hires_enable and log:
+            log("Note: 2-stage latent hires is skipped when using pi-H3 1.5 adapters.")
+        script_text = build_pi_h3_dgl_script(
+            model_path=files["diffusion"],
+            adapter_path=adapter_path,
+            text_path=files["encoder"],
+            vae_path=files["vae"],
+            audio_vae_path=files["audio_vae"],
+            output_path=out_path,
+            prompt=clean_prompt,
+            width=w,
+            height=h,
+            frames=frames,
+            seed=s,
+            raw_sigmas=raw_sigmas,
+            init_image=Path(init_image) if init_image else None,
+            end_image=Path(end_image) if end_image else None,
+            model_args=plan["model_args"][0] if plan["model_args"] else "",
+            linear_type=linear_type,
+            sage_attn=bool(prefs.get("sage_attention")),
+            temporal_tiling=bool(temporal_tiling),
+        )
+        with tempfile.TemporaryDirectory(prefix="pih3-dgl-", dir=str(settings.TMP_DIR)) as tmp:
+            script_path = Path(tmp) / "pi_h3_run.dgl"
+            script_path.write_text(script_text, encoding="utf-8")
+            cmd = sdcpp.build_dgl_cmd(
+                sd_cli,
+                script_path,
+                auto_fit=plan["auto_fit"],
+                max_vram=plan["max_vram"],
+            )
+            if log:
+                log(f"MiniMax H3 Video (pi-H3 1.5 · {pi_steps} steps): {diff_entry.label} + {adapter_entry.label}")
+                extra_opt = " · INT8 DiT GEMM (i8)" if linear_type else ""
+                log(f"GPU: {plan['gpu_name']} ({plan['vram_gb']:.0f} GB) · {plan['placement']}{extra_opt}")
+                log(f"Canvas: {w}×{h} · {frames} frames @ {FPS} fps (~{frames / FPS:.1f} s) · Seed: {s}")
+            sdcpp.run(
+                cmd,
+                log=log,
+                gpu_index=plan["gpu_index"],
+                all_gpus=plan["auto_fit"],
+            )
+        if not out_path.is_file():
+            candidates = sorted(out_path.parent.glob(f"{out_path.stem}.*"))
+            media = [p for p in candidates if p.suffix.lower() in {".mp4", ".avi", ".webm", ".mov"}]
+            if media:
+                out_path = media[0]
+            else:
+                raise sdcpp.EngineError("sd-cli DGL finished without producing a video file.")
+        _write_sidecar(
+            out_path,
+            prompt=clean_prompt,
+            diffusion=diff_entry.key,
+            encoder=enc_entry.key,
+            vae=vae_entry.key,
+            adapter=adapter_key,
+            width=w,
+            height=h,
+            frames=frames,
+            steps=pi_steps,
+            sigmas=adapter_key,
+            seed=s,
+            hires=None,
+        )
+        return out_path, s
 
     sigmas = ""
     actual_steps = max(1, int(steps))
@@ -252,20 +516,6 @@ def generate_video(
                     target_height=hh,
                 )
 
-    prefs = settings.load_prefs()
-    plan = memory_plan(sd_cli, prefs, attn_chunk_budget=attn_chunk_budget)
-
-    linear_type = ""
-    if int8_gguf_gemm:
-        gpus = hardware.detect_gpus()
-        sel_gpu = next((g for g in gpus if g.index == plan["gpu_index"]), None)
-        if sel_gpu is None:
-            sel_gpu = hardware.auto_profile().gpu
-        if (sel_gpu is None or sel_gpu.tensor_cores) and sdcpp.gguf_supports_linear_i8(
-            files["diffusion"], sd_cli, gen_engine._engine_build_number()
-        ):
-            linear_type = "dit=i8"
-
     req = sdcpp.VideoRequest(
         diffusion_model=files["diffusion"],
         vae=files["vae"],
@@ -296,9 +546,9 @@ def generate_video(
         max_vram=plan["max_vram"],
         stream_layers=plan["stream_layers"],
         linear_type=linear_type,
+        flash_attn_mode="on",
     )
 
-    settings.ensure_dirs()
     out_path = sdcpp.unique_output("h3-video", "mp4")
     cmd = sdcpp.build_vid_gen_cmd(sd_cli, req, out_path)
 
@@ -333,6 +583,7 @@ def generate_video(
         diffusion=diff_entry.key,
         encoder=enc_entry.key,
         vae=vae_entry.key,
+        adapter=adapter_key,
         width=w,
         height=h,
         frames=frames,
@@ -351,6 +602,7 @@ def _write_sidecar(
     diffusion: str,
     encoder: str,
     vae: str,
+    adapter: str = "none",
     width: int,
     height: int,
     frames: int,
@@ -365,6 +617,10 @@ def _write_sidecar(
         f"Diffusion: {diffusion}",
         f"Text encoder: {encoder}",
         f"Video VAE: {vae}",
+    ]
+    if adapter and adapter != "none":
+        lines.append(f"Adapter: {adapter}")
+    lines += [
         f"Prompt: {prompt}",
         f"Size: {width}x{height} · {frames} frames @ {FPS} fps",
         f"Steps: {steps}" + (f" ({sigmas})" if sigmas else ""),

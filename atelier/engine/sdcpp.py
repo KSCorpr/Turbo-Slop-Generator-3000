@@ -618,6 +618,7 @@ class VideoRequest:
     max_vram: str = ""
     stream_layers: bool = False
     linear_type: str = ""
+    flash_attn_mode: str = ""
 
 
 def build_vid_gen_cmd(sd_cli: Path, req: VideoRequest, output: Path) -> list[str]:
@@ -699,9 +700,33 @@ def build_vid_gen_cmd(sd_cli: Path, req: VideoRequest, output: Path) -> list[str
         stream_layers=req.stream_layers,
         sage_attn=req.sage_attn,
         linear_type=req.linear_type,
+        flash_attn_mode=req.flash_attn_mode,
     )
     cmd += memory_args(sd_cli, mem_req)
     cmd += ["-o", str(output), "-v"]
+    return cmd
+
+
+def build_dgl_cmd(
+    sd_cli: Path,
+    script_path: Path,
+    *,
+    auto_fit: bool = False,
+    max_vram: str = "",
+    dgl_args: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Build an `sd-cli -M dgl --script <path>` command with memory guards."""
+    known = supported_options(sd_cli)
+    if "--script" not in known:
+        raise EngineError("DGL scripts (e.g. pi-H3 1.5) require a newer sd.cpp engine. Run update.bat.")
+    cmd: list[str] = [str(sd_cli), "-M", "dgl", "--script", str(script_path)]
+    if dgl_args and "--dgl-arg" in known:
+        for k, v in dgl_args.items():
+            cmd += ["--dgl-arg", f"{k}={v}"]
+    if max_vram and "--max-vram" in known:
+        cmd += ["--max-vram", max_vram]
+    cmd += auto_fit_args(sd_cli, auto_fit)
+    cmd.append("-v")
     return cmd
 
 

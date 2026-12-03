@@ -755,7 +755,8 @@ def _expected_model_dirs() -> set[str]:
     repos.update(spec.repo for spec in taesd.SPECS.values())
     # MiniMax H3 Video & HyperFlow Flash weights + learned 3D upscaler.
     for table in (h3_video.DIFFUSION_VARIANTS, h3_video.ENCODER_VARIANTS,
-                  h3_video.VIDEO_VAE_VARIANTS, h3_video.HIRES_UPSCALER_VARIANTS):
+                  h3_video.VIDEO_VAE_VARIANTS, h3_video.HIRES_UPSCALER_VARIANTS,
+                  h3_video.ADAPTER_VARIANTS):
         for entry in table.values():
             if entry is not None and entry.repo:
                 repos.add(entry.repo)

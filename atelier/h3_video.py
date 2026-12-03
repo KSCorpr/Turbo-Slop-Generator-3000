@@ -223,10 +223,41 @@ HIRES_UPSCALER_CHOICES: tuple[tuple[str, str], ...] = (
     ("H3 Learned Upscaler 3D · FP16 (0.69 GB · sharpest)", "h3-3d-fp16"),
 )
 
+ADAPTER_VARIANTS: dict[str, WeightEntry | None] = {
+    "none": None,
+    "pi-h3-1.5-4step": WeightEntry(
+        key="pi-h3-1.5-4step",
+        label="pi-H3 1.5 · 4-step adapter (0.47 GB · Base FL2VA · T2VA/FL2VA · build 1158+)",
+        repo="Lakonik/pi-H3",
+        filename="pi_h3_1_5_4step_adapter/diffusion_pytorch_model.safetensors",
+        size_gb=0.47,
+        kind="fl2va",
+        hyperflow=False,
+        min_build=1158,
+    ),
+    "pi-h3-1.5-2step": WeightEntry(
+        key="pi-h3-1.5-2step",
+        label="pi-H3 1.5 · 2-step adapter (0.47 GB · Base FL2VA · ultra-fast · build 1158+)",
+        repo="Lakonik/pi-H3",
+        filename="pi_h3_1_5_2step_adapter/diffusion_pytorch_model.safetensors",
+        size_gb=0.47,
+        kind="fl2va",
+        hyperflow=False,
+        min_build=1158,
+    ),
+}
+
+ADAPTER_CHOICES: tuple[tuple[str, str], ...] = (
+    ("None (checkpoint native schedule)", "none"),
+    ("pi-H3 1.5 · 4-step adapter (0.47 GB · Base FL2VA · build 1158+)", "pi-h3-1.5-4step"),
+    ("pi-H3 1.5 · 2-step adapter (0.47 GB · Base FL2VA · ultra-fast)", "pi-h3-1.5-2step"),
+)
+
 DEFAULT_DIFFUSION = "hyperflow-fl2va-q4"
 DEFAULT_ENCODER = "p-h3-int8"
 DEFAULT_VAE = "sol-int8"
 DEFAULT_HIRES_UPSCALER = "latent-bicubic"
+DEFAULT_ADAPTER = "none"
 
 
 def entry_path(entry: WeightEntry) -> Path:
@@ -265,6 +296,15 @@ def resolve_hires_upscaler(key: str = DEFAULT_HIRES_UPSCALER) -> Path | None:
     if key not in HIRES_UPSCALER_VARIANTS:
         raise ValueError(f"Unknown MiniMax H3 hires upscaler: {key}")
     entry = HIRES_UPSCALER_VARIANTS[key]
+    if entry is None:
+        return None
+    return entry_path(entry) if is_installed(entry) else None
+
+
+def resolve_adapter(key: str = DEFAULT_ADAPTER) -> Path | None:
+    if key not in ADAPTER_VARIANTS:
+        raise ValueError(f"Unknown MiniMax H3 speed adapter: {key}")
+    entry = ADAPTER_VARIANTS[key]
     if entry is None:
         return None
     return entry_path(entry) if is_installed(entry) else None
@@ -315,6 +355,7 @@ def download_pack(
     log=print,
     *,
     hires_upscaler_key: str = DEFAULT_HIRES_UPSCALER,
+    adapter_key: str = DEFAULT_ADAPTER,
 ) -> dict[str, Path]:
     """Download missing H3 Video components; reuses already-installed shared weights."""
     diff = DIFFUSION_VARIANTS.get(diffusion_key)
@@ -328,6 +369,8 @@ def download_pack(
         raise ValueError("Choose listed MiniMax H3 Video encoder and VAE weights.")
     if hires_upscaler_key not in HIRES_UPSCALER_VARIANTS:
         raise ValueError(f"Unknown MiniMax H3 hires upscaler: {hires_upscaler_key}")
+    if adapter_key not in ADAPTER_VARIANTS:
+        raise ValueError(f"Unknown MiniMax H3 speed adapter: {adapter_key}")
 
     items: list[tuple[str, WeightEntry]] = [
         ("diffusion", diff),
@@ -338,6 +381,9 @@ def download_pack(
     upscaler_entry = HIRES_UPSCALER_VARIANTS[hires_upscaler_key]
     if upscaler_entry is not None:
         items.append(("hires_upscaler", upscaler_entry))
+    adapter_entry = ADAPTER_VARIANTS[adapter_key]
+    if adapter_entry is not None:
+        items.append(("adapter", adapter_entry))
 
     out: dict[str, Path] = {}
     for role, entry in items:

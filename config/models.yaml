@@ -193,6 +193,9 @@ base_models:
         match: "text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors"
         label: "P-H3 4B INT8 ConvRot (5.12 GB · recommended fast, fits in VRAM)"
         alternatives:
+          - repo: PrunaAI/P-H3-Image-Comfy
+            match: "text_encoders/p-h3-image_text_encoder_w4a8.safetensors"
+            label: "P-H3 4B W4A8 (3.33 GB · lightest, shared with H3 Video · build 1110+)"
           - repo: leejet/MiniMax-H3-GGUF
             match: "qwen3vl_32b_minimax_h3-Q4_K_M.gguf"
             label: "Qwen3-VL-32B Q4_K_M (18.2 GB · max prompt precision)"
