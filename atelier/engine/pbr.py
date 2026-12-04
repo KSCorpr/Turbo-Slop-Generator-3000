@@ -364,6 +364,9 @@ def integrate_normals_to_height(
         q_pad = np.block([[q, q[:, ::-1]], [-q[::-1, :], -q[::-1, ::-1]]])
         y0, x0 = 0, 0
     else:
+        if low_freq_damping > 0.0:
+            p = (p - float(np.mean(p))).astype(np.float32)
+            q = (q - float(np.mean(q))).astype(np.float32)
         p_pad, q_pad = p, q
         y0, x0 = 0, 0
 
@@ -371,11 +374,15 @@ def integrate_normals_to_height(
     wx = 2.0 * np.pi * np.fft.fftfreq(pw).astype(np.float32)[None, :]
     wy = 2.0 * np.pi * np.fft.fftfreq(ph).astype(np.float32)[:, None]
     w0_sq = 0.0
+    min_span = 0.0
     if low_freq_damping > 0.0:
         min_dim = max(16.0, float(min(h, w)))
         wavelength = max(8.0, min_dim * (0.18 / float(low_freq_damping)))
         w0 = 2.0 * np.pi / wavelength
         w0_sq = w0 * w0
+        # Integrated height z is in pixels and scales linearly with wavelength / (4*pi);
+        # scaling min_span by that gain keeps flat-surface noise suppression identical from 128 px to 4K+.
+        min_span = 0.45 * (wavelength / (4.0 * np.pi))
     denom = wx ** 2 + wy ** 2 + w0_sq
     denom[0, 0] = 1.0
 
@@ -385,7 +392,7 @@ def integrate_normals_to_height(
     Z[0, 0] = 0.0
     z = np.fft.ifft2(Z).real.astype(np.float32)
     z = z[y0 : y0 + h, x0 : x0 + w]
-    return _robust_normalize(z, 1.0, 99.0, min_span=0.25 if low_freq_damping > 0.0 else 0.0)
+    return _robust_normalize(z, 1.0, 99.0, min_span=min_span)
 
 
 def normals_from_height(
@@ -549,17 +556,17 @@ def compute_pbr_maps(
             low_freq_damping=0.65,
             max_slope=0.85,
         )
-        normal_energy = float(np.sqrt(np.mean(eff_nx * eff_nx + eff_ny * eff_ny)))
-        macro_conf = float(np.clip(normal_energy / 0.08, 0.0, 1.0))
+        # Measure genuine local relief energy after removing any constant global normal tilt,
+        # and gate sub-0.04 Marigold flat-surface diffusion noise so smooth plaster/concrete
+        # textures never blow up into cloudy black/white displacement blobs.
+        nx_ac = eff_nx - float(np.mean(eff_nx))
+        ny_ac = eff_ny - float(np.mean(eff_ny))
+        normal_energy = float(np.sqrt(np.mean(nx_ac * nx_ac + ny_ac * ny_ac)))
+        macro_conf = float(np.clip((normal_energy - 0.04) / 0.12, 0.0, 1.0))
         dp = float(np.clip(detail_preserve, 0.0, 1.0))
         w_macro = (1.0 - 0.65 * dp) * macro_conf
         w_ana = 1.0 - w_macro
-        displacement = _robust_normalize(
-            w_macro * macro_height + w_ana * analytical_disp_base,
-            0.5,
-            99.5,
-            min_span=0.18,
-        )
+        displacement = np.clip(w_macro * macro_height + w_ana * analytical_disp_base, 0.0, 1.0).astype(np.float32)
         displacement = _apply_contrast(displacement, height_contrast, pivot=0.5)
         bump = _apply_contrast(analytical_bump_base, height_contrast, pivot=0.5)
 
@@ -669,6 +676,7 @@ def _run_ai_decomposition(
     *,
     steps: int = artifacts.DEFAULT_AI_STEPS,
     processing_res: int = artifacts.DEFAULT_AI_RESOLUTION,
+    seamless: bool = False,
     log: Callable[[str], None] = print,
 ) -> dict[str, np.ndarray]:
     if not artifacts.ready():
@@ -693,6 +701,8 @@ def _run_ai_decomposition(
             "--steps", str(max(1, int(steps))),
             "--processing-res", str(max(256, int(processing_res))),
         ]
+        if seamless:
+            cmd.append("--seamless")
         env = settings.child_env(settings.generation_gpu_index(settings.load_prefs()))
         with JOB.session():
             JOB.run(cmd, log, env=env)
@@ -755,6 +765,7 @@ def generate_pbr(
             pil_img,
             steps=ai_steps,
             processing_res=ai_resolution,
+            seamless=seamless,
             log=log,
         )
         log("AI decomposition complete. Fusing with native-resolution micro-detail…")

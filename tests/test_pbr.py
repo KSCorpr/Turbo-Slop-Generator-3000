@@ -349,6 +349,112 @@ class PbrMathAndEngineTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Install / repair AI PBR"):
                 pbr_engine.generate_pbr(tex, mode="ai", log=lambda _: None)
 
+    def test_ai_runner_seamless_wrap_pad_and_fold_removes_border_artifacts_and_guarantees_tiling(self):
+        from scripts.tools import run_pbr
+
+        tex = _synthetic_tileable_texture(128)
+        padded_img, pad_meta, eff_res = run_pbr.pad_image_for_ai(tex, seamless=True, processing_res=768)
+        work_h, work_w, py, px = pad_meta
+        self.assertEqual((work_h, work_w), (128, 128))
+        self.assertEqual(padded_img.size, (work_w + 2 * px, work_h + 2 * py))
+        self.assertGreaterEqual(eff_res, 768)
+
+        # Simulate a Marigold prediction with:
+        # 1) Severe VAE/Conv2d zero-padding artifact on the outer 4% left/top/bottom borders
+        # 2) Slow non-periodic stochastic diffusion drift across the padded canvas
+        ph, pw = work_h + 2 * py, work_w + 2 * px
+        yy, xx = np.mgrid[0:ph, 0:pw].astype(np.float32)
+        drift = 25.0 * np.sin(0.9 * np.pi * xx / pw) + 18.0 * np.cos(0.7 * np.pi * yy / ph)
+        pred = 150.0 + drift
+        pred[:, : max(2, px // 3)] = 10.0  # dark left-edge VAE artifact
+        pred[: max(2, py // 3), :] = 10.0  # dark top-edge VAE artifact
+
+        folded = run_pbr.unpad_ai_prediction(pred, pad_meta, seamless=True)
+        self.assertEqual(folded.shape, (128, 128))
+        # Outer VAE artifact must be 100% gone (min value stays near 125+, never drops to 10)
+        self.assertGreater(float(folded.min()), 100.0)
+        # Opposite edges must wrap continuously (seam jump matches interior 1-px step)
+        seam_x = float(np.abs(folded[:, 0] - folded[:, -1]).mean())
+        interior_x = float(np.abs(folded[:, 0] - folded[:, 1]).mean())
+        seam_y = float(np.abs(folded[0, :] - folded[-1, :]).mean())
+        interior_y = float(np.abs(folded[0, :] - folded[1, :]).mean())
+        self.assertLess(abs(seam_x - interior_x), 1.5)
+        self.assertLess(abs(seam_y - interior_y), 1.5)
+
+        # Normal vectors remain unit-length and seamless after folding
+        norm_pred = np.zeros((ph, pw, 3), dtype=np.float32)
+        norm_pred[..., 0] = 0.2 * np.sin(0.8 * np.pi * xx / pw)
+        norm_pred[..., 1] = 0.2 * np.cos(0.8 * np.pi * yy / ph)
+        norm_pred[..., 2] = 0.95
+        norm_pred[:, : max(2, px // 3)] = np.array([-0.9, 0.0, 0.43], dtype=np.float32)
+        folded_n = run_pbr.unpad_ai_prediction(norm_pred, pad_meta, seamless=True, is_normal=True)
+        lengths = np.sqrt(np.sum(folded_n * folded_n, axis=-1))
+        self.assertTrue(np.allclose(lengths, 1.0, atol=1e-4))
+        self.assertLess(float(np.abs(folded_n[:, 0] - folded_n[:, -1]).mean()), 0.02)
+
+        # Non-seamless reflect-padding also strips Marigold's outer left-edge artifact
+        padded_ns, meta_ns, _ = run_pbr.pad_image_for_ai(tex, seamless=False, processing_res=768)
+        nh, nw, npy, npx = meta_ns
+        pred_ns = np.full((nh + 2 * npy, nw + 2 * npx), 180.0, dtype=np.float32)
+        pred_ns[:, : max(1, npx // 2)] = 15.0
+        cropped_ns = run_pbr.unpad_ai_prediction(pred_ns, meta_ns, seamless=False)
+        self.assertEqual(cropped_ns.shape, (128, 128))
+        self.assertGreater(float(cropped_ns.min()), 175.0)
+
+    def test_ai_seamless_flat_plaster_at_high_res_has_no_border_cliff_or_cloudy_blowup(self):
+        # Smooth beige plaster texture at 1024x1024 with subtle grain + tiny Marigold normal wobble & tilt bias
+        size = 1024
+        rng = np.random.default_rng(12)
+        plaster = np.full((size, size, 3), [220.0, 212.0, 195.0], dtype=np.float32)
+        plaster += rng.normal(0.0, 2.5, (size, size, 1)).astype(np.float32)
+        img = Image.fromarray(np.clip(plaster, 0, 255).astype(np.uint8), mode="RGB")
+
+        # Periodic low-frequency Marigold flat-surface noise (0.025 std) + global 0.04 tilt bias
+        small_nx = pbr_engine._gaussian_blur(rng.normal(0, 0.2, (128, 128)).astype(np.float32), 4.0, seamless=True)
+        small_nx = small_nx / max(float(small_nx.std()), 1e-6) * 0.025 + 0.04
+        small_ny = pbr_engine._gaussian_blur(rng.normal(0, 0.2, (128, 128)).astype(np.float32), 4.0, seamless=True)
+        small_ny = small_ny / max(float(small_ny.std()), 1e-6) * 0.025 - 0.03
+        small_nz = np.sqrt(np.maximum(1.0 - small_nx * small_nx - small_ny * small_ny, 0.25)).astype(np.float32)
+        ai_normals = np.stack([small_nx, small_ny, small_nz], axis=-1) * 0.5 + 0.5
+        ai_maps = {
+            "albedo": np.full((128, 128, 3), [0.86, 0.83, 0.76], dtype=np.float32),
+            "roughness": np.full((128, 128), 0.60, dtype=np.float32),
+            "metallic": np.zeros((128, 128), dtype=np.float32),
+            "normals": ai_normals.astype(np.float32),
+        }
+
+        maps = pbr_engine.compute_pbr_maps(img, seamless=True, ai_maps=ai_maps)
+        disp = np.asarray(maps["displacement"], dtype=np.float32) / 255.0
+        # Must NOT blow up into full black/white clouds on smooth plaster
+        self.assertLess(float(disp.std()), 0.12)
+        # Must NOT create dark/bright border cliffs on any edge
+        interior = float(disp[64:-64, 64:-64].mean())
+        for border in (disp[:, :16], disp[:, -16:], disp[:16, :], disp[-16:, :]):
+            self.assertLess(abs(float(border.mean()) - interior), 0.03)
+
+    def test_run_ai_decomposition_forwards_seamless_flag_to_runner(self):
+        tex = _synthetic_tileable_texture(32)
+        seen_cmds: list[list[str]] = []
+
+        def _fake_run(cmd, log, env=None):
+            seen_cmds.append(list(cmd))
+            out_dir = Path(cmd[cmd.index("--output-dir") + 1])
+            Image.new("RGB", (32, 32), (128, 128, 128)).save(out_dir / "albedo.png")
+            Image.new("L", (32, 32), 128).save(out_dir / "roughness.png")
+            Image.new("L", (32, 32), 0).save(out_dir / "metallic.png")
+            Image.new("RGB", (32, 32), (128, 128, 255)).save(out_dir / "normals.png")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            with patch.object(pbr_artifacts, "ready", return_value=True), \
+                 patch.object(settings, "TMP_DIR", tmp_dir), \
+                 patch.object(pbr_engine.JOB, "run", side_effect=_fake_run):
+                pbr_engine._run_ai_decomposition(tex, seamless=True, log=lambda _: None)
+                pbr_engine._run_ai_decomposition(tex, seamless=False, log=lambda _: None)
+
+        self.assertIn("--seamless", seen_cmds[0])
+        self.assertNotIn("--seamless", seen_cmds[1])
+
 
 class PbrIntegrationTests(unittest.TestCase):
     def test_addon_catalog_inventory_and_maintenance_register_pbr(self):
