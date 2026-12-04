@@ -68,7 +68,8 @@ def generate_pbr_stream(
                 str(res.paths["roughness"]),
                 str(res.paths["metalness"]),
                 str(res.paths["normal"]),
-                str(res.paths["height"]),
+                str(res.paths["bump"]),
+                str(res.paths["displacement"]),
                 str(res.paths["reflection"]),
                 str(res.paths["specular"]),
                 str(res.zip_path),
@@ -77,6 +78,7 @@ def generate_pbr_stream(
         else:
             yield (
                 st,
+                gr.update(),
                 gr.update(),
                 gr.update(),
                 gr.update(),
@@ -98,7 +100,8 @@ def build_pbr_tab() -> None:
             "**VRayMtl (Metallic / Roughness):** set **Reflect** = white (`255`, Fresnel ON) and enable **BRDF → Use roughness**. "
             "Plug **Base Color** → `Diffuse` *(sRGB)* · **Roughness** → `RGlossiness` *(Linear, white = matte)* · "
             "**Metalness** → `Metalness` *(Linear, white = metal)* · **Normal** → `VRayNormalMap` → `Bump` "
-            "*(Linear, DirectX `-Y` native — no green flip needed)* · **Height** → `VRayDisplacementMod` *(Linear, white = raised)*. "
+            "*(Linear, DirectX `-Y` native — no green flip needed)* · **Bump** → `VRayMtl Bump` / `Additional bump` "
+            "*(Linear, micro-relief)* · **Displacement** → `VRayDisplacementMod` *(Linear, halo-free macro elevation)*. "
             "Also exports **Reflection** & **Specular** *(Linear)* for classic V-Ray / custom Reflect setups."
         )
 
@@ -166,7 +169,7 @@ def build_pbr_tab() -> None:
                         )
                         height_contrast = gr.Slider(
                             0.2, 3.0, step=0.05, value=default_preset.height_contrast,
-                            label="Height / Displacement contrast",
+                            label="Bump / Displacement contrast",
                         )
                     with gr.Row():
                         roughness = gr.Slider(
@@ -229,12 +232,19 @@ def build_pbr_tab() -> None:
                         elem_id="pbr-out-normal",
                     )
                 with gr.Row():
-                    out_height = gr.Image(
-                        label="Height / Displacement (Linear)",
+                    out_bump = gr.Image(
+                        label="Bump (Micro-relief · Linear)",
                         height=210,
                         format="png",
                         buttons=widgets.IMAGE_BUTTONS,
-                        elem_id="pbr-out-height",
+                        elem_id="pbr-out-bump",
+                    )
+                    out_displacement = gr.Image(
+                        label="Displacement (Macro height · Linear)",
+                        height=210,
+                        format="png",
+                        buttons=widgets.IMAGE_BUTTONS,
+                        elem_id="pbr-out-displacement",
                     )
                     out_reflection = gr.Image(
                         label="Reflection (Linear)",
@@ -251,7 +261,7 @@ def build_pbr_tab() -> None:
                         elem_id="pbr-out-specular",
                     )
                 zip_out = gr.File(
-                    label="Complete V-Ray PBR pack (.zip — Base Color, Roughness, Metalness, Normal DX, Height, Reflection & Specular)",
+                    label="Complete V-Ray PBR pack (.zip — Base Color, Roughness, Metalness, Normal DX, Bump, Displacement, Reflection & Specular)",
                     elem_id="pbr-zip",
                 )
                 log = gr.Textbox(
@@ -312,7 +322,8 @@ def build_pbr_tab() -> None:
                 out_roughness,
                 out_metalness,
                 out_normal,
-                out_height,
+                out_bump,
+                out_displacement,
                 out_reflection,
                 out_specular,
                 zip_out,

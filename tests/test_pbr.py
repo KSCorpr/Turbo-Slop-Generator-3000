@@ -55,18 +55,18 @@ def _raised_dome_image(size: int = 128) -> tuple[Image.Image, np.ndarray]:
 
 
 class PbrMathAndEngineTests(unittest.TestCase):
-    def test_analytical_generates_exact_seven_vray_pbr_maps(self):
+    def test_analytical_generates_exact_eight_vray_pbr_maps(self):
         tex = _synthetic_tileable_texture(128)
         maps = pbr_engine.compute_pbr_maps(tex, seamless=True)
         self.assertEqual(
             set(maps.keys()),
-            {"basecolor", "roughness", "metalness", "normal", "height", "reflection", "specular"},
+            {"basecolor", "roughness", "metalness", "normal", "bump", "displacement", "reflection", "specular"},
         )
         for key, img in maps.items():
             self.assertEqual(img.size, (128, 128), key)
         for rgb_key in ("basecolor", "normal", "specular"):
             self.assertEqual(maps[rgb_key].mode, "RGB", rgb_key)
-        for gray_key in ("roughness", "metalness", "height", "reflection"):
+        for gray_key in ("roughness", "metalness", "bump", "displacement", "reflection"):
             self.assertEqual(maps[gray_key].mode, "L", gray_key)
         # Tangent-space normal map Z channel must point outward (> 127)
         norm_arr = np.asarray(maps["normal"], dtype=np.float32)
@@ -114,9 +114,14 @@ class PbrMathAndEngineTests(unittest.TestCase):
     def test_seamless_mode_keeps_periodic_texture_edges_continuous(self):
         tex = _synthetic_tileable_texture(128)
         maps = pbr_engine.compute_pbr_maps(tex, seamless=True)
-        height = np.asarray(maps["height"], dtype=np.float32)
-        self.assertLess(float(np.abs(height[:, 0] - height[:, -1]).mean()), 12.0)
-        self.assertLess(float(np.abs(height[0, :] - height[-1, :]).mean()), 12.0)
+        for key in ("bump", "displacement"):
+            arr = np.asarray(maps[key], dtype=np.float32)
+            seam_x = float(np.abs(arr[:, 0] - arr[:, -1]).mean())
+            interior_x = float(np.abs(arr[:, 0] - arr[:, 1]).mean())
+            seam_y = float(np.abs(arr[0, :] - arr[-1, :]).mean())
+            interior_y = float(np.abs(arr[0, :] - arr[1, :]).mean())
+            self.assertLess(abs(seam_x - interior_x), 2.0, key)
+            self.assertLess(abs(seam_y - interior_y), 2.0, key)
 
     def test_frankot_chellappa_recovers_height_from_normals(self):
         size = 64
@@ -164,20 +169,46 @@ class PbrMathAndEngineTests(unittest.TestCase):
         self.assertGreater(float(r[:, 72:].mean()), float(r[:, :56].mean()) + 0.15)
         self.assertGreater(float(r[:, 72:].mean()), 0.70)
 
-    def test_analytical_height_has_no_edge_halo_around_dark_recess(self):
-        size = 128
-        arr = np.full((size, size, 3), 170, dtype=np.uint8)
-        arr[32:96, 32:96] = 35
+    def test_analytical_displacement_has_zero_edge_overshoot_halo_at_high_resolution(self):
+        # Sharp high-contrast recess at 512x512 (where large-sigma downsampled blurs previously bled halos).
+        size = 512
+        arr = np.full((size, size, 3), 175, dtype=np.uint8)
+        arr[128:384, 128:384] = 35
         img = Image.fromarray(arr, mode="RGB")
 
-        height = np.asarray(pbr_engine.compute_pbr_maps(img, seamless=False)["height"], dtype=np.float32) / 255.0
-        wall_near_recess = float(height[22:30, 40:88].mean())
-        wall_far = float(height[4:12, 40:88].mean())
-        recess_center = float(height[48:80, 48:80].mean())
-        self.assertLess(abs(wall_near_recess - wall_far), 0.06)
+        disp = np.asarray(pbr_engine.compute_pbr_maps(img, seamless=False)["displacement"], dtype=np.float32) / 255.0
+        wall_far = float(disp[16:48, 160:352].mean())
+        wall_near_max = float(disp[116:128, 160:352].max())
+        recess_center = float(disp[192:320, 192:320].mean())
+        recess_near_min = float(disp[128:140, 160:352].min())
+        # Strictly monotonic: no white overshoot rim on the bright side, no dark undershoot rim inside
+        self.assertLess(wall_near_max - wall_far, 0.015)
+        self.assertLess(recess_center - recess_near_min, 0.015)
         self.assertLess(recess_center, wall_far - 0.50)
 
-    def test_screened_poisson_and_ai_height_suppress_perspective_ramps_without_halos(self):
+    def test_bump_is_distinct_mid_grey_micro_relief_from_displacement(self):
+        # Textured surface with both macro panels and fine surface grain
+        size = 192
+        rng = np.random.default_rng(42)
+        arr = np.full((size, size, 3), 165, dtype=np.float32)
+        arr[48:144, 48:144] = 90.0
+        grain = rng.normal(0.0, 14.0, (size, size, 1)).astype(np.float32)
+        arr = np.clip(arr + grain, 0.0, 255.0).astype(np.uint8)
+        img = Image.fromarray(arr, mode="RGB")
+
+        maps = pbr_engine.compute_pbr_maps(img, seamless=False)
+        bump = np.asarray(maps["bump"], dtype=np.float32) / 255.0
+        disp = np.asarray(maps["displacement"], dtype=np.float32) / 255.0
+        # Bump is centered near mid-grey and distinct from macro displacement
+        self.assertGreater(float(bump.mean()), 0.35)
+        self.assertLess(float(bump.mean()), 0.65)
+        self.assertGreater(float(np.abs(bump - disp).mean()), 0.08)
+        # Bump carries stronger fine micro-grain variance inside a uniform panel than smooth displacement
+        bump_grain_std = float(bump[8:40, 8:184].std())
+        disp_grain_std = float(disp[8:40, 8:184].std())
+        self.assertGreater(bump_grain_std, disp_grain_std * 1.4)
+
+    def test_screened_poisson_and_ai_displacement_have_no_border_or_perspective_halos(self):
         size = 128
         y, x = np.mgrid[0:size, 0:size].astype(np.float32)
         u = 2.0 * np.pi * x / size
@@ -192,6 +223,19 @@ class PbrMathAndEngineTests(unittest.TestCase):
         )
         self.assertGreater(float(np.corrcoef(z_tiles.ravel(), z_rec.ravel())[0, 1]), 0.95)
         self.assertLess(abs(float(np.corrcoef(z_ramp.ravel(), z_rec.ravel())[0, 1])), 0.15)
+
+        # Mild lens/dome normal curvature (nx/ny tilting smoothly toward image edges) must NOT
+        # create a dark/bright outer border frame around the displacement map.
+        cx = cy = (size - 1) * 0.5
+        lens_nx = 0.25 * (x - cx) / cx
+        lens_ny = -0.25 * (y - cy) / cy
+        lens_nz = np.sqrt(np.maximum(1.0 - lens_nx * lens_nx - lens_ny * lens_ny, 0.25)).astype(np.float32)
+        z_lens = pbr_engine.integrate_normals_to_height(
+            lens_nx, lens_ny, lens_nz, seamless=False, low_freq_damping=0.65, max_slope=0.85
+        )
+        center_val = float(z_lens[40:88, 40:88].mean())
+        border_val = float(np.concatenate([z_lens[:4, :].ravel(), z_lens[-4:, :].ravel(), z_lens[:, :4].ravel(), z_lens[:, -4:].ravel()]).mean())
+        self.assertLess(abs(border_val - center_val), 0.10)
 
         arr = np.full((size, size, 3), 165, dtype=np.uint8)
         arr[28:92, 32:96] = 35
@@ -213,9 +257,9 @@ class PbrMathAndEngineTests(unittest.TestCase):
             "normals": norm * 0.5 + 0.5,
         }
         ai_out = pbr_engine.compute_pbr_maps(img, seamless=False, ai_maps=ai_maps)
-        ai_height = np.asarray(ai_out["height"], dtype=np.float32) / 255.0
-        self.assertLess(abs(float(ai_height[2:10, 40:88].mean()) - float(ai_height[40:80, 4:16].mean())), 0.08)
-        self.assertLess(float(ai_height[40:80, 44:84].mean()), float(ai_height[40:80, 4:16].mean()) - 0.45)
+        ai_disp = np.asarray(ai_out["displacement"], dtype=np.float32) / 255.0
+        self.assertLess(abs(float(ai_disp[2:10, 40:88].mean()) - float(ai_disp[40:80, 4:16].mean())), 0.08)
+        self.assertLess(float(ai_disp[40:80, 44:84].mean()), float(ai_disp[40:80, 4:16].mean()) - 0.45)
         # AI diffusion floor noise (<0.08) is gated to pure black for dielectric surfaces
         self.assertEqual(int(np.asarray(ai_out["metalness"]).max()), 0)
 
@@ -263,11 +307,13 @@ class PbrMathAndEngineTests(unittest.TestCase):
         maps = pbr_engine.compute_pbr_maps(tex, ai_maps=ai_maps, detail_preserve=0.6)
         self.assertEqual(maps["basecolor"].size, (128, 128))
         self.assertEqual(maps["normal"].size, (128, 128))
+        self.assertEqual(maps["bump"].size, (128, 128))
+        self.assertEqual(maps["displacement"].size, (128, 128))
         self.assertGreater(float(np.asarray(maps["metalness"]).mean()), 190.0)
         self.assertGreater(float(np.asarray(maps["reflection"]).mean()), 120.0)
         self.assertGreater(float(np.asarray(maps["basecolor"], dtype=np.float32).std()), 2.0)
 
-    def test_generate_pbr_writes_seven_vray_pngs_and_zip_pack(self):
+    def test_generate_pbr_writes_eight_vray_pngs_and_zip_pack(self):
         tex = _synthetic_tileable_texture(64)
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "outputs"
@@ -290,7 +336,8 @@ class PbrMathAndEngineTests(unittest.TestCase):
                             "brick_wall_roughness.png",
                             "brick_wall_metalness.png",
                             "brick_wall_normal.png",
-                            "brick_wall_height.png",
+                            "brick_wall_bump.png",
+                            "brick_wall_displacement.png",
                             "brick_wall_reflection.png",
                             "brick_wall_specular.png",
                         },
@@ -330,7 +377,8 @@ class PbrIntegrationTests(unittest.TestCase):
             "pbr-out-roughness",
             "pbr-out-metalness",
             "pbr-out-normal",
-            "pbr-out-height",
+            "pbr-out-bump",
+            "pbr-out-displacement",
             "pbr-out-reflection",
             "pbr-out-specular",
             "pbr-zip",
@@ -344,7 +392,7 @@ class PbrIntegrationTests(unittest.TestCase):
         ):
             self.assertNotIn(removed_id, by_id)
 
-    def test_generate_pbr_stream_returns_seven_prefixed_vray_maps_and_zip(self):
+    def test_generate_pbr_stream_returns_eight_prefixed_vray_maps_and_zip(self):
         tex = _synthetic_tileable_texture(64)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -372,7 +420,7 @@ class PbrIntegrationTests(unittest.TestCase):
                 )
             self.assertTrue(updates)
             final = updates[-1]
-            status_text, bc_path, r_path, m_path, n_path, h_path, refl_path, spec_path, z_path, log_text = final
+            status_text, bc_path, r_path, m_path, n_path, b_path, d_path, refl_path, spec_path, z_path, log_text = final
             self.assertEqual(status_text, "Completed.")
             self.assertIn("Done in", log_text)
             for suffix, path_str in (
@@ -380,7 +428,8 @@ class PbrIntegrationTests(unittest.TestCase):
                 ("roughness", r_path),
                 ("metalness", m_path),
                 ("normal", n_path),
-                ("height", h_path),
+                ("bump", b_path),
+                ("displacement", d_path),
                 ("reflection", refl_path),
                 ("specular", spec_path),
             ):
@@ -398,7 +447,8 @@ class PbrIntegrationTests(unittest.TestCase):
                         "terracotta_roof_roughness.png",
                         "terracotta_roof_metalness.png",
                         "terracotta_roof_normal.png",
-                        "terracotta_roof_height.png",
+                        "terracotta_roof_bump.png",
+                        "terracotta_roof_displacement.png",
                         "terracotta_roof_reflection.png",
                         "terracotta_roof_specular.png",
                     },

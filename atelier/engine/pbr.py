@@ -1,13 +1,14 @@
 """PBR map generator engine for V-Ray for 3ds Max (Metallic / Roughness + Reflection / Specular).
 
-Generates 7 calibrated maps ready for VRayMtl + VRayDisplacementMod:
-- Base Color  (`basecolor`, sRGB)          -> VRayMtl Diffuse
-- Roughness   (`roughness`, Linear)        -> VRayMtl RGlossiness (BRDF: Use roughness)
-- Metalness   (`metalness`, Linear)        -> VRayMtl Metalness
-- Normal      (`normal`, Linear, DirectX)  -> VRayNormalMap -> Bump (-Y green down)
-- Height      (`height`, Linear)           -> VRayDisplacementMod Texmap / Bump
-- Reflection  (`reflection`, Linear)       -> VRayMtl Reflect (classic / cavity attenuation)
-- Specular    (`specular`, Linear, RGB)    -> F0 specular reflectance color
+Generates 8 calibrated maps ready for VRayMtl + VRayDisplacementMod:
+- Base Color   (`basecolor`, sRGB)          -> VRayMtl Diffuse
+- Roughness    (`roughness`, Linear)        -> VRayMtl RGlossiness (BRDF: Use roughness)
+- Metalness    (`metalness`, Linear)        -> VRayMtl Metalness
+- Normal       (`normal`, Linear, DirectX)  -> VRayNormalMap -> Bump (-Y green down)
+- Bump         (`bump`, Linear)             -> VRayMtl Bump / VRayNormalMap Additional bump
+- Displacement (`displacement`, Linear)     -> VRayDisplacementMod Texmap (halo-free macro height)
+- Reflection   (`reflection`, Linear)       -> VRayMtl Reflect (classic / cavity attenuation)
+- Specular     (`specular`, Linear, RGB)    -> F0 specular reflectance color
 
 Supports:
 - Fast full-resolution analytical generation (pure NumPy + PIL, 0 downloads, seamless-safe)
@@ -38,7 +39,8 @@ MAP_ORDER: tuple[str, ...] = (
     "roughness",
     "metalness",
     "normal",
-    "height",
+    "bump",
+    "displacement",
     "reflection",
     "specular",
 )
@@ -240,6 +242,25 @@ def _guided_filter_gray(
     return (mean_a * src + mean_b).astype(np.float32)
 
 
+def extract_analytical_displacement(
+    rgb: np.ndarray,
+    *,
+    contrast: float = 1.0,
+    seamless: bool = False,
+) -> np.ndarray:
+    """Strictly monotonic, halo-free macro/meso Displacement map for VRayDisplacementMod.
+
+    Uses an exact (non-downsampled, sigma=1.6) edge-preserving guided denoise with ZERO
+    unsharp-mask overshoot so sharp panel/brick/tile edges never develop white/dark halos.
+    """
+    luma = _luminance(np.clip(rgb, 0.0, 1.0))
+    # Soft highlight roll-off so specular glints do not create harsh 3D spikes
+    luma_soft = np.where(luma > 0.85, 0.85 + 0.5 * (luma - 0.85), luma).astype(np.float32)
+    clean = _guided_filter_gray(luma_soft, 1.6, eps=0.004, seamless=seamless)
+    disp = _robust_normalize(clean, 0.5, 99.5, min_span=0.18)
+    return _apply_contrast(disp, contrast, pivot=0.5)
+
+
 def extract_analytical_bump(
     rgb: np.ndarray,
     *,
@@ -247,27 +268,47 @@ def extract_analytical_bump(
     seamless: bool = False,
     invert_bump: bool = False,
 ) -> np.ndarray:
-    """Halo-free multi-scale bump/height map using edge-preserving guided filtering.
+    """Crisp meso + fine surface Bump map centered on mid-grey (0.5) without edge halos.
 
-    Avoids wide-Gaussian unsharp subtraction (which causes bright/dark halos next to
-    high-contrast edges such as dark recesses or moldings) while cleanly enhancing
-    meso and micro surface relief (grain, tiles, mortar, pores).
+    Uses exact (sigma <= 4.0) tight-eps self-guided filters so fine grain, pores, mortar
+    grooves, and tile relief pop cleanly while sharp macro panel borders stay halo-free.
     """
     luma = _luminance(np.clip(rgb, 0.0, 1.0))
-    # Soft highlight roll-off so specular glints do not create harsh bump spikes
     luma_soft = np.where(luma > 0.85, 0.85 + 0.5 * (luma - 0.85), luma).astype(np.float32)
-    min_dim = min(rgb.shape[0], rgb.shape[1])
 
-    meso_base = _guided_filter_gray(luma_soft, max(2.5, min_dim * 0.015), eps=0.015, seamless=seamless)
-    fine_base = _guided_filter_gray(luma_soft, 1.8, eps=0.008, seamless=seamless)
-    meso_detail = luma_soft - meso_base
-    fine_detail = luma_soft - fine_base
+    fine_base = _guided_filter_gray(luma_soft, 1.5, eps=0.004, seamless=seamless)
+    meso_base = _guided_filter_gray(luma_soft, 3.2, eps=0.008, seamless=seamless)
+    detail = 0.55 * (luma_soft - fine_base) + 0.45 * (luma_soft - meso_base)
+    scale = max(float(np.percentile(np.abs(detail), 99.0)), 0.04)
+    micro = 0.5 + 0.45 * np.tanh((detail / scale) * 1.25)
 
-    relief = luma_soft + 0.50 * meso_detail + 0.35 * fine_detail
-    height = _robust_normalize(relief, 0.5, 99.5, min_span=0.18)
+    clean_disp = _robust_normalize(
+        _guided_filter_gray(luma_soft, 1.6, eps=0.004, seamless=seamless),
+        0.5,
+        99.5,
+        min_span=0.18,
+    )
+    bump = np.clip(0.72 * micro + 0.28 * clean_disp, 0.0, 1.0).astype(np.float32)
     if invert_bump:
-        height = 1.0 - height
-    return _apply_contrast(height, bump_contrast, pivot=0.5)
+        bump = 1.0 - bump
+    return _apply_contrast(bump, bump_contrast, pivot=0.5)
+
+
+def _detrend_gradients_linear(p: np.ndarray, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Remove global plane tilt (constant) and global parabolic lens/dome bowl (linear) from (p, q)."""
+    h, w = p.shape
+    x = np.linspace(-1.0, 1.0, w, dtype=np.float32)
+    y = np.linspace(-1.0, 1.0, h, dtype=np.float32)
+    inv_x2 = 1.0 / max(float(np.mean(x * x)), 1e-6)
+    inv_y2 = 1.0 / max(float(np.mean(y * y)), 1e-6)
+
+    def _fit(arr: np.ndarray) -> np.ndarray:
+        c0 = float(np.mean(arr))
+        cx = float(np.mean(arr * x[None, :])) * inv_x2
+        cy = float(np.mean(arr * y[:, None])) * inv_y2
+        return (arr - (c0 + cx * x[None, :] + cy * y[:, None])).astype(np.float32)
+
+    return _fit(p), _fit(q)
 
 
 def integrate_normals_to_height(
@@ -279,16 +320,15 @@ def integrate_normals_to_height(
     low_freq_damping: float = 0.0,
     max_slope: float | None = None,
 ) -> np.ndarray:
-    """Frankot-Chellappa FFT Poisson integration of a normal vector field into a Height/Bump map.
+    """Frankot-Chellappa FFT Poisson integration of a normal vector field into a Height/Displacement map.
 
     Expects OpenGL-oriented screen-space normals (`+X` right, `+Y` up, `+Z` toward camera).
     Uses periodic FFT directly when `seamless=True`, or mirror-symmetric expansion when
     `seamless=False` to prevent wrap-around artifacts on non-tileable photos.
 
-    When `low_freq_damping > 0`, applies screened-Poisson regularization
-    (`wx^2 + wy^2 + w0^2`, whose Green's function is strictly positive and halo-free)
-    to suppress giant macro 3D camera/perspective ramps (e.g. floor/ceiling planes in
-    neural normals) so the full dynamic range goes to surface bump relief.
+    When `low_freq_damping > 0`, removes global tilt/bowl curvature and uses cosine-tapered
+    external padding with screened-Poisson regularization (`wx^2 + wy^2 + w0^2`) so neither
+    perspective ramps nor outer-image border discontinuities create halos.
     """
     nz_floor = 0.25 if max_slope is not None else 0.12
     nz_safe = np.maximum(nz.astype(np.float32), nz_floor)
@@ -301,12 +341,31 @@ def integrate_normals_to_height(
         q = (ms * np.tanh(q / ms)).astype(np.float32)
 
     h, w = p.shape
-    if not seamless:
+    if not seamless and low_freq_damping > 0.0:
+        # Remove global tilt/bowl and extend smoothly outside the canvas with a half-cosine taper
+        # to zero so the screened-Poisson Green's function sees zero kink on the 4 image borders.
+        p, q = _detrend_gradients_linear(p, q)
+        pad = max(24, int(round(min(h, w) * 0.20)))
+        taper = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, pad, dtype=np.float32)))
+
+        def _taper_pad(arr: np.ndarray) -> np.ndarray:
+            top = arr[:1, :] * taper[::-1, None]
+            bot = arr[-1:, :] * taper[:, None]
+            v = np.concatenate([top, arr, bot], axis=0)
+            left = v[:, :1] * taper[None, ::-1]
+            right = v[:, -1:] * taper[None, :]
+            return np.concatenate([left, v, right], axis=1)
+
+        p_pad, q_pad = _taper_pad(p), _taper_pad(q)
+        y0, x0 = pad, pad
+    elif not seamless:
         # Mirror-pad to 2H x 2W with odd reflection on respective gradients (Neumann boundary)
         p_pad = np.block([[p, -p[:, ::-1]], [p[::-1, :], -p[::-1, ::-1]]])
         q_pad = np.block([[q, q[:, ::-1]], [-q[::-1, :], -q[::-1, ::-1]]])
+        y0, x0 = 0, 0
     else:
         p_pad, q_pad = p, q
+        y0, x0 = 0, 0
 
     ph, pw = p_pad.shape
     wx = 2.0 * np.pi * np.fft.fftfreq(pw).astype(np.float32)[None, :]
@@ -325,8 +384,8 @@ def integrate_normals_to_height(
     Z = (-1j * wx * P - 1j * wy * Q) / denom
     Z[0, 0] = 0.0
     z = np.fft.ifft2(Z).real.astype(np.float32)
-    z = z[:h, :w]
-    return _robust_normalize(z, 1.0, 99.0)
+    z = z[y0 : y0 + h, x0 : x0 + w]
+    return _robust_normalize(z, 1.0, 99.0, min_span=0.25 if low_freq_damping > 0.0 else 0.0)
 
 
 def normals_from_height(
@@ -426,17 +485,18 @@ def compute_pbr_maps(
     normal_format: str = "directx",
     ai_maps: dict[str, np.ndarray] | None = None,
 ) -> dict[str, Image.Image]:
-    """Generate the 7 calibrated V-Ray for 3ds Max PBR maps.
+    """Generate the 8 calibrated V-Ray for 3ds Max PBR maps.
 
     Returns PIL Images keyed by `basecolor`, `roughness`, `metalness`, `normal`,
-    `height`, `reflection`, and `specular`:
-    - `basecolor`  (RGB, sRGB)           -> VRayMtl Diffuse
-    - `roughness`  (L, Linear)           -> VRayMtl RGlossiness (BRDF: Use roughness, white = matte)
-    - `metalness`  (L, Linear)           -> VRayMtl Metalness (white = metal, black = non-metal)
-    - `normal`     (RGB, Linear, DX -Y)  -> VRayNormalMap -> Bump (Red = right, Green = down)
-    - `height`     (L, Linear)           -> VRayDisplacementMod Texmap or Bump (white = raised)
-    - `reflection` (L, Linear)           -> VRayMtl Reflect (classic / cavity reflection)
-    - `specular`   (RGB, Linear)         -> F0 specular reflectance color
+    `bump`, `displacement`, `reflection`, and `specular`:
+    - `basecolor`    (RGB, sRGB)          -> VRayMtl Diffuse
+    - `roughness`    (L, Linear)          -> VRayMtl RGlossiness (BRDF: Use roughness, white = matte)
+    - `metalness`    (L, Linear)          -> VRayMtl Metalness (white = metal, black = non-metal)
+    - `normal`       (RGB, Linear, DX -Y) -> VRayNormalMap -> Bump (Red = right, Green = down)
+    - `bump`         (L, Linear)          -> VRayMtl Bump / VRayNormalMap Additional bump (mid-grey micro-relief)
+    - `displacement` (L, Linear)          -> VRayDisplacementMod Texmap (halo-free macro elevation, white = raised)
+    - `reflection`   (L, Linear)          -> VRayMtl Reflect (classic / cavity reflection)
+    - `specular`     (RGB, Linear)        -> F0 specular reflectance color
     """
     rgb_img = image.convert("RGB")
     w, h = rgb_img.size
@@ -444,7 +504,12 @@ def compute_pbr_maps(
     opengl = (normal_format or "directx").lower() == "opengl"
     m_target = float(np.clip(metalness, 0.0, 1.0))
 
-    analytical_height_base = extract_analytical_bump(
+    analytical_disp_base = extract_analytical_displacement(
+        src,
+        contrast=1.0,
+        seamless=seamless,
+    )
+    analytical_bump_base = extract_analytical_bump(
         src,
         bump_contrast=1.0,
         seamless=seamless,
@@ -462,15 +527,15 @@ def compute_pbr_maps(
             ai_weight = float(np.clip(0.35 + 0.65 * delight_strength, 0.0, 1.0))
             basecolor = np.clip(ai_weight * basecolor + (1.0 - ai_weight) * delit_src, 0.0, 1.0).astype(np.float32)
 
-        # 2. Height & Normal: Marigold Normals -> screened-Poisson Height + native halo-free relief
+        # 2. Displacement, Bump & Normal: Marigold Normals -> detrended cosine-tapered Displacement + native Bump
         ai_norm_rgb = _resize_float(ai_maps["normals"], (w, h))
         ai_vec = ai_norm_rgb * 2.0 - 1.0
         vlen = np.sqrt(np.sum(ai_vec * ai_vec, axis=-1, keepdims=True) + 1e-8)
         ai_vec = ai_vec / vlen
         # Marigold normals are OpenGL-oriented (+X right, +Y up, +Z toward viewer).
         # Attenuate near-perpendicular grazing 3D scene planes (floors/ceilings/jambs, nz < 0.65)
-        # and apply gentle screened-Poisson damping so perspective ramps never turn into giant
-        # white/black halos, while preserving 100% of genuine surface relief normals (nz >= 0.80).
+        # and apply detrended cosine-tapered screened-Poisson integration so neither perspective
+        # ramps nor outer-image borders turn into dark/bright halos.
         ai_nx, ai_ny, ai_nz = ai_vec[..., 0], ai_vec[..., 1], ai_vec[..., 2]
         grazing_w = np.clip((ai_nz - 0.55) / 0.25, 0.0, 1.0).astype(np.float32)
         grazing_w = grazing_w * grazing_w * (3.0 - 2.0 * grazing_w)
@@ -489,8 +554,14 @@ def compute_pbr_maps(
         dp = float(np.clip(detail_preserve, 0.0, 1.0))
         w_macro = (1.0 - 0.65 * dp) * macro_conf
         w_ana = 1.0 - w_macro
-        height = _robust_normalize(w_macro * macro_height + w_ana * analytical_height_base, 0.5, 99.5, min_span=0.18)
-        height = _apply_contrast(height, height_contrast, pivot=0.5)
+        displacement = _robust_normalize(
+            w_macro * macro_height + w_ana * analytical_disp_base,
+            0.5,
+            99.5,
+            min_span=0.18,
+        )
+        displacement = _apply_contrast(displacement, height_contrast, pivot=0.5)
+        bump = _apply_contrast(analytical_bump_base, height_contrast, pivot=0.5)
 
         # DirectX (-Y, Green = Down) for V-Ray 3ds Max: flip Y from Marigold's OpenGL (+Y) output.
         slope_gain = float(max(normal_strength, 0.1)) / 1.8
@@ -504,8 +575,9 @@ def compute_pbr_maps(
             0.0,
             1.0,
         ).astype(np.float32)
+        detail_surface = np.clip(0.55 * analytical_disp_base + 0.45 * analytical_bump_base, 0.0, 1.0)
         detail_norm = normals_from_height(
-            analytical_height_base, strength=normal_strength, seamless=seamless, opengl=opengl
+            detail_surface, strength=normal_strength, seamless=seamless, opengl=opengl
         )
         normal = blend_normals_rnm(macro_norm, detail_norm, detail_weight=dp * 0.65)
 
@@ -529,12 +601,14 @@ def compute_pbr_maps(
     else:
         # Pure analytical full-resolution path
         basecolor = delight_color(src, strength=delight_strength, seamless=seamless)
-        height = _apply_contrast(analytical_height_base, height_contrast, pivot=0.5)
-        normal = normals_from_height(height, strength=normal_strength, seamless=seamless, opengl=opengl)
+        displacement = _apply_contrast(analytical_disp_base, height_contrast, pivot=0.5)
+        bump = _apply_contrast(analytical_bump_base, height_contrast, pivot=0.5)
+        normal_surface = np.clip(0.65 * displacement + 0.35 * bump, 0.0, 1.0)
+        normal = normals_from_height(normal_surface, strength=normal_strength, seamless=seamless, opengl=opengl)
 
         # Halo-free PBR Roughness (white = rough/matte, black = smooth/shiny)
         luma_srgb = _luminance(src)
-        crevice_rough = 1.0 - height
+        crevice_rough = 1.0 - displacement
         tonal_rough = 1.0 - np.clip(luma_srgb, 0.0, 1.0)
         raw_rough = 0.45 * tonal_rough + 0.35 * crevice_rough + 0.20 * micro_grain
         centered = raw_rough - float(np.median(raw_rough))
@@ -546,7 +620,7 @@ def compute_pbr_maps(
         elif m_target >= 0.99:
             metalness_map = np.clip(0.95 + 0.05 * (1.0 - roughness_map), 0.0, 1.0).astype(np.float32)
         else:
-            score = 0.55 * (1.0 - roughness_map) + 0.45 * height
+            score = 0.55 * (1.0 - roughness_map) + 0.45 * displacement
             threshold = 1.0 - m_target
             t = np.clip((score - (threshold - 0.12)) / 0.24, 0.0, 1.0).astype(np.float32)
             smooth_mask = t * t * (3.0 - 2.0 * t)
@@ -580,7 +654,8 @@ def compute_pbr_maps(
         "roughness": _to_gray_img(roughness_map),
         "metalness": _to_gray_img(metalness_map),
         "normal": _to_rgb_img(normal),
-        "height": _to_gray_img(height),
+        "bump": _to_gray_img(bump),
+        "displacement": _to_gray_img(displacement),
         "reflection": _to_gray_img(reflection),
         "specular": _to_rgb_img(specular),
     }
@@ -653,7 +728,7 @@ def generate_pbr(
     name_prefix: str = "texture",
     log: Callable[[str], None] = print,
 ) -> PbrResult:
-    """Run V-Ray PBR extraction, save 7 PNGs, and bundle a ZIP archive."""
+    """Run V-Ray PBR extraction, save 8 PNGs, and bundle a ZIP archive."""
     if image is None:
         raise ValueError("Load a source texture image first.")
     settings.ensure_dirs()
