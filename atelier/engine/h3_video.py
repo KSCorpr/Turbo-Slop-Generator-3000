@@ -99,6 +99,7 @@ def memory_plan(
         "conv_direct_vae": False,
     }
     max_vram = sdcpp.max_vram_arg("auto", spare_gib=1.2) if "--max-vram" in known else ""
+    max_ram = sdcpp.max_ram_arg(prefs.get("max_ram") or "") if "--max-ram" in known else ""
     stream_layers = (not use_auto_fit) and ("--stream-layers" in known)
     budget_val = max(0.0, float(attn_chunk_budget))
     model_args = [f"minimax_h3_attn_chunk_budget={budget_val:g}"]
@@ -114,6 +115,7 @@ def memory_plan(
         "flags": flags,
         "auto_fit": use_auto_fit,
         "max_vram": max_vram,
+        "max_ram": max_ram,
         "stream_layers": stream_layers,
         "model_args": model_args,
         "placement": placement,
@@ -436,6 +438,7 @@ def generate_video(
                 script_path,
                 auto_fit=plan["auto_fit"],
                 max_vram=plan["max_vram"],
+                max_ram=plan["max_ram"],
             )
             if log:
                 log(f"MiniMax H3 Video (pi-H3 1.5 · {pi_steps} steps): {diff_entry.label} + {adapter_entry.label}")
@@ -544,6 +547,7 @@ def generate_video(
         gpu_index=plan["gpu_index"],
         auto_fit=plan["auto_fit"],
         max_vram=plan["max_vram"],
+        max_ram=plan["max_ram"],
         stream_layers=plan["stream_layers"],
         linear_type=linear_type,
         flash_attn_mode="on",

@@ -146,6 +146,13 @@ def items(prefs: dict | None = None) -> list[Item]:
     out.append(Item("pbr_models", "PBR Maps AI weights (~4.31 GB · Marigold IID + Normals)", "Models",
                     [addons.root("pbr") / "models"],
                     note="FP16 Albedo/Roughness/Metallic + Normals weights (shared VAE & text encoder)."))
+    out.append(Item("engine_unlimited_svg", "Unlimited-SVG runtime", "Engines",
+                    [addons.root("unlimited-svg") / part for part in
+                     (".venv", "installed.json", "constraints.txt")],
+                    note="Reinstallable: Models or Tools & 3D → Image to SVG."))
+    out.append(Item("unlimited_svg_models", "Unlimited-SVG weights (~6.68 GB · Baidu MIT)", "Models",
+                    [addons.root("unlimited-svg") / "models"],
+                    note="DeepEncoder 2048px + 0.5B-active MoE image-to-SVG model (MIT license)."))
     out.append(Item("engine_comfyui_backend", "ComfyUI backend runtime (+ ComfyUI-GGUF)", "Engines",
                     [addons.root("comfyui-backend") / part for part in
                      (".venv", "source", "installed.json", "constraints.txt")],

@@ -5,7 +5,21 @@ from dataclasses import dataclass
 from pathlib import Path
 import sys
 
-from . import addons, downloader, krea_distill, krea_realism_v2, kromoss, model_store, registry, settings, transfers, moss_dmd, taesd
+from . import (
+    addons,
+    downloader,
+    h3_image_fidelity,
+    h3_image_pdmd,
+    krea_distill,
+    krea_realism_v2,
+    kromoss,
+    model_store,
+    moss_dmd,
+    registry,
+    settings,
+    taesd,
+    transfers,
+)
 from .engine import tools
 from .engine.local_jobs import LocalJob
 
@@ -56,7 +70,14 @@ def packages(prefs=None):
                                    "Krea 2 Community License."),
                            Package("krea:realism-v2", "Krea 2 Turbo · Realism V2 LoRA", "Image generation",
                                    "Optional 1.56 GB realism LoRA by RudySen (Krea2-realism-V2). Reuses Krea 2 Turbo weights. "
-                                   "After installation, select Realism V2 LoRA (8 steps) in Images → Krea 2 Turbo.")] + [Package("tool:"+key,name,"Toolkit",note) for key,name,note in toolkit] + [
+                                   "After installation, select Realism V2 LoRA (8 steps) in Images → Krea 2 Turbo."),
+                           Package("h3-image:fidelity", "MiniMax H3 Image · Reference Fidelity LoRA", "Image generation",
+                                   "Optional 149 MB image-editing LoRA by banyenbkk (Epoch 10 recommended). Preserves faces, "
+                                   "clothing, accessories and colors across pose/scene edits. Select Reference Fidelity LoRA "
+                                   "(LCM, 6 steps) in Images → MiniMax H3 Image."),
+                           Package("h3-image:pdmd-2step", "MiniMax H3 Image · pDMD 2-step LoRA", "Image generation",
+                                   "Optional 1.96 GB 2-step distillation LoRA by akhaliq (Apache-2.0, compatible with W4A8 and "
+                                   "INT8 ConvRot). Select pDMD fast (Euler, 2 steps) in Images → MiniMax H3 Image.")] + [Package("tool:"+key,name,"Toolkit",note) for key,name,note in toolkit] + [
         Package("addon:sam2","SAM 2.1 small","Toolkit","Click-to-cutout segmentation (~184 MB checkpoint)."),
         Package("addon:kandinsky-sr", "Kandinsky ImageSR 2.0 · 1-step upscaler", "Toolkit",
                 "Prompt-free 5B one-step diffusion upscaler (×2 / ×4) by Kandinsky Lab (MIT + Apache-2.0 FLUX.1 VAE). "
@@ -65,6 +86,10 @@ def packages(prefs=None):
         Package("addon:pbr", "PBR Maps AI · Marigold IID + Normals", "Toolkit",
                 "Optional AI PBR decomposition (de-lit Albedo, Roughness, Metallic, Normals) via public "
                 "Marigold FP16 pipelines (~4.31 GB deduplicated). Fast analytical PBR works without installing this."),
+        Package("addon:unlimited-svg", "Unlimited-SVG · Image to editable SVG", "Toolkit",
+                "Baidu ERNIE Multimodal image-to-SVG converter (MIT license, 0.5B active MoE parameters, "
+                "2048 × 2048 global view). Redraws CAD, diagrams, logos and illustrations into structured "
+                "multi-layer .svg files (~6.68 GB pinned weights in an isolated Transformers 4.46 venv)."),
         Package("addon:comfyui-backend", "ComfyUI backend · local inference server", "Toolkit",
                 "Managed isolated ComfyUI + ComfyUI-GGUF runtime for Settings → Generation backend. "
                 "Keeps models cached in RAM/VRAM between runs and shares Turbo-Slop's models/ folder."),
@@ -122,6 +147,10 @@ def ready(key, variant=None):
         return krea_distill.ready()
     if key == "krea:realism-v2":
         return krea_realism_v2.ready()
+    if key == "h3-image:fidelity":
+        return h3_image_fidelity.ready()
+    if key == "h3-image:pdmd-2step":
+        return h3_image_pdmd.ready()
     if key.startswith("taesd:"):
         return taesd.ready(taesd.SPECS[key[6:]])
     if key.startswith("tool:"):
@@ -136,6 +165,9 @@ def ready(key, variant=None):
     if key == "addon:pbr":
         from . import pbr
         return pbr.ready()
+    if key == "addon:unlimited-svg":
+        from . import unlimited_svg
+        return unlimited_svg.ready()
     if key == "addon:comfyui-backend":
         from .engine import comfy_backend
         return comfy_backend.is_managed_installed()
@@ -197,6 +229,10 @@ def install(key, variant=None, log=print):
             krea_distill.install(log)
         elif key == "krea:realism-v2":
             krea_realism_v2.install(log)
+        elif key == "h3-image:fidelity":
+            h3_image_fidelity.install(log)
+        elif key == "h3-image:pdmd-2step":
+            h3_image_pdmd.install(log)
         elif key.startswith("taesd:"):
             taesd.install(key[6:], log)
         elif key == "video:minimax-h3":

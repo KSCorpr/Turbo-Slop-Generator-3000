@@ -143,6 +143,7 @@ class GenRequest:
     hires: "HiresParams | None" = None  # passe HD native (voir HiresParams)
     # Budget VRAM pour l'exécution SEGMENTÉE (voir max_vram_arg). Vide = option
     max_vram: str = ""
+    max_ram: str = ""                  # --max-ram <GiB> (sd.cpp PR #2538 host RAM cap)
     stream_layers: bool = False
     circular: bool = False             # --circular : texture sans couture (seamless pattern)
     model_args: list[str] = field(default_factory=list)
@@ -255,6 +256,8 @@ def memory_args(sd_cli: Path | None, req: "GenRequest") -> list[str]:
 
     if req.max_vram and "--max-vram" in known:
         args += ["--max-vram", req.max_vram]
+    if req.max_ram and "--max-ram" in known:
+        args += ["--max-ram", req.max_ram]
     if req.disable_prefetch and "--disable-prefetch" in known:
         args.append("--disable-prefetch")
     # Le streaming ne dépend pas de --max-vram. Il dépend de poids de diffusion
@@ -440,6 +443,19 @@ def max_vram_arg(setting: str, spare_gib: float = 1.0) -> str:
     return s
 
 
+def max_ram_supported(sd_cli: Path | None) -> bool:
+    """Return True when sd-cli supports `--max-ram` (sd.cpp PR #2538, build 1201+)."""
+    return "--max-ram" in supported_options(sd_cli)
+
+
+def max_ram_arg(setting: str) -> str:
+    """Translate user preference into a `--max-ram` value in GiB (empty = unlimited)."""
+    s = (setting or "").strip()
+    if not s or s.lower() in ("off", "0", "auto", "unlimited"):
+        return ""
+    return s
+
+
 def hires_args(h: "HiresParams") -> list[str]:
     """Options CLI de la passe HD. Appelant responsable de `hires_supported`."""
     args = ["--hires",
@@ -616,6 +632,7 @@ class VideoRequest:
     auto_fit: bool = False
     split_mode: str = ""
     max_vram: str = ""
+    max_ram: str = ""
     stream_layers: bool = False
     linear_type: str = ""
     flash_attn_mode: str = ""
@@ -697,6 +714,7 @@ def build_vid_gen_cmd(sd_cli: Path, req: VideoRequest, output: Path) -> list[str
         auto_fit=req.auto_fit,
         split_mode=req.split_mode,
         max_vram=req.max_vram,
+        max_ram=req.max_ram,
         stream_layers=req.stream_layers,
         sage_attn=req.sage_attn,
         linear_type=req.linear_type,
@@ -713,6 +731,7 @@ def build_dgl_cmd(
     *,
     auto_fit: bool = False,
     max_vram: str = "",
+    max_ram: str = "",
     dgl_args: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Build an `sd-cli -M dgl --script <path>` command with memory guards."""
@@ -725,6 +744,8 @@ def build_dgl_cmd(
             cmd += ["--dgl-arg", f"{k}={v}"]
     if max_vram and "--max-vram" in known:
         cmd += ["--max-vram", max_vram]
+    if max_ram and "--max-ram" in known:
+        cmd += ["--max-ram", max_ram]
     cmd += auto_fit_args(sd_cli, auto_fit)
     cmd.append("-v")
     return cmd

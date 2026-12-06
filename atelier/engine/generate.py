@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import Callable
 
 from .. import hardware, registry, settings, system_profile, taesd, sage_attention, moss_dmd as moss_adapter
-from .. import kromoss, krea_distill as krea_adapter, krea_realism_v2 as krea_rv2_adapter
+from .. import (
+    h3_image_fidelity as h3_fidelity_adapter,
+    h3_image_pdmd as h3_pdmd_adapter,
+    kromoss,
+    krea_distill as krea_adapter,
+    krea_realism_v2 as krea_rv2_adapter,
+)
 from . import comfy_backend, sdcpp
 from .sdcpp import GenRequest
 
@@ -516,6 +522,7 @@ def generate(
     # (la passe HD s'en sert pour activer la découpe même si la préférence
     # laisse la génération ordinaire tranquille).
     max_vram: str | None = None,
+    max_ram: str | None = None,
     # Même logique que `max_vram` ci-dessus : la passe HD force le streaming
     # des couches pour une tentative précise, sans toucher aux préférences.
     stream_layers: bool | None = None,
@@ -527,6 +534,8 @@ def generate(
     taesd_mode: str | None = None,
     krea_distill: bool = False,
     krea_realism_v2: bool = False,
+    h3_image_fidelity: bool = False,
+    h3_image_pdmd: bool = False,
     min_generation_area: int | None = None,
 ) -> list[Path]:
     # A benchmark supplies an in-memory placement deliberately. It must not
@@ -592,6 +601,26 @@ def generate(
             krea_rv2_adapter.require()
         except (OSError, ValueError) as exc:
             raise sdcpp.EngineError(str(exc)) from exc
+    if h3_image_fidelity:
+        if model.id != "minimax-h3-image":
+            raise sdcpp.EngineError("H3 Image Reference Fidelity LoRA requires MiniMax H3 Image.")
+        if not use_comfy and "--lora-apply-mode" not in sdcpp.supported_options(sd_cli):
+            raise sdcpp.EngineError("H3 Image Reference Fidelity LoRA requires --lora-apply-mode at_runtime. Run update.bat.")
+        try:
+            h3_fidelity_adapter.require()
+        except (OSError, ValueError) as exc:
+            raise sdcpp.EngineError(str(exc)) from exc
+    if h3_image_pdmd:
+        if model.id != "minimax-h3-image":
+            raise sdcpp.EngineError("H3 Image pDMD 2-step LoRA requires MiniMax H3 Image.")
+        if not use_comfy and "--lora-apply-mode" not in sdcpp.supported_options(sd_cli):
+            raise sdcpp.EngineError("H3 Image pDMD 2-step LoRA requires --lora-apply-mode at_runtime. Run update.bat.")
+        try:
+            h3_pdmd_adapter.require()
+        except (OSError, ValueError) as exc:
+            raise sdcpp.EngineError(str(exc)) from exc
+        if not flow_shift:
+            flow_shift = h3_pdmd_adapter.FLOW_SHIFT
     reference_limit = model.defaults.get("max_references")
     if reference_limit and len(references) > reference_limit:
         raise sdcpp.EngineError(f"{model.name} supports at most {reference_limit} reference images.")
@@ -690,6 +719,12 @@ def generate(
         if krea_realism_v2:
             prompt = krea_rv2_adapter.strip_tag(prompt)
             comfy_loras.append((krea_rv2_adapter.path(), float(krea_rv2_adapter.STRENGTH)))
+        if h3_image_fidelity:
+            prompt = h3_fidelity_adapter.strip_tag(prompt)
+            comfy_loras.append((h3_fidelity_adapter.path(), float(h3_fidelity_adapter.STRENGTH)))
+        if h3_image_pdmd:
+            prompt = h3_pdmd_adapter.strip_tag(prompt)
+            comfy_loras.append((h3_pdmd_adapter.path(), float(h3_pdmd_adapter.STRENGTH)))
         if diffusion is None:
             raise sdcpp.EngineError(f"ComfyUI backend requires a diffusion model file for {model.name}.")
         eff_sampler = sampler or model.defaults.get("sampler", "euler")
@@ -781,6 +816,20 @@ def generate(
         loras.append((krea_rv2_adapter.LORA_NAME, krea_rv2_adapter.STRENGTH))
         if log:
             log(f"Krea 2 Realism V2 LoRA enabled (strength {krea_rv2_adapter.STRENGTH:g}, applied at runtime).")
+    if h3_image_fidelity:
+        prompt = h3_fidelity_adapter.strip_tag(prompt)
+        loras = [(name, weight) for name, weight in loras
+                 if name not in (h3_fidelity_adapter.LORA_NAME, h3_fidelity_adapter.LORA_NAME + ".safetensors")]
+        loras.append((h3_fidelity_adapter.LORA_NAME, h3_fidelity_adapter.STRENGTH))
+        if log:
+            log(f"MiniMax H3 Image Reference Fidelity LoRA enabled (E10, strength {h3_fidelity_adapter.STRENGTH:g}, applied at runtime).")
+    if h3_image_pdmd:
+        prompt = h3_pdmd_adapter.strip_tag(prompt)
+        loras = [(name, weight) for name, weight in loras
+                 if name not in (h3_pdmd_adapter.LORA_NAME, h3_pdmd_adapter.LORA_NAME + ".safetensors")]
+        loras.append((h3_pdmd_adapter.LORA_NAME, h3_pdmd_adapter.STRENGTH))
+        if log:
+            log(f"MiniMax H3 Image pDMD 2-step LoRA enabled (strength {h3_pdmd_adapter.STRENGTH:g}, shift {flow_shift:g}, applied at runtime).")
 
     # Placement. auto-fit laisse sd.cpp planifier la résidence de chaque module
     # (prioritaire) ; sinon split d'encodeur sur un 2e GPU (ex. 1080 Ti). Les
@@ -834,6 +883,8 @@ def generate(
     resolved_max_vram = (max_vram if max_vram is not None else
                          (plan.max_vram if plan else sdcpp.max_vram_arg(
                              prefs.get("max_vram") or "")))
+    resolved_max_ram = (sdcpp.max_ram_arg(max_ram) if max_ram is not None else
+                        sdcpp.max_ram_arg(prefs.get("max_ram") or ""))
     model_args: list[str] = []
     disable_prefetch = False
     flash_attn_mode = ""
@@ -880,7 +931,9 @@ def generate(
                     (["--sigmas", "minimax-h3-image"]
                      if model.family == "minimax_h3_image" and steps == 6 and schedule in (None, "", "auto")
                      else []) +
-                    (["--lora-apply-mode", "at_runtime"] if moss_dmd or krea_distill or krea_realism_v2 else []) +
+                    (["--lora-apply-mode", "at_runtime"]
+                     if moss_dmd or krea_distill or krea_realism_v2 or h3_image_fidelity or h3_image_pdmd
+                     else []) +
                     (["--sigmas", krea_adapter.SIGMAS] if krea_distill else []),
         prompt=final_prompt, negative=negative,
         steps=steps, cfg_scale=cfg_scale,
@@ -903,6 +956,7 @@ def generate(
         cache_mode=cache_mode, cache_option=cache_option,
         hires=hires,
         max_vram=resolved_max_vram,
+        max_ram=resolved_max_ram,
         stream_layers=stream_layers,
         circular=circular,
         model_args=model_args,

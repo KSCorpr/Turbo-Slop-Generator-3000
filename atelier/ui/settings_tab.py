@@ -574,6 +574,16 @@ def build_settings_tab():
                      (t("Hard cap: 10 GB"), "10")],
                     value=prefs.get("max_vram", ""), allow_custom_value=True,
                     label="Memory budget for the computation")
+                max_ram = gr.Dropdown(
+                    [("Disabled (unlimited)", ""),
+                     ("16 GB", "16"),
+                     ("24 GB", "24"),
+                     ("32 GB", "32"),
+                     ("48 GB", "48"),
+                     ("64 GB", "64")],
+                    value=prefs.get("max_ram", ""), allow_custom_value=True,
+                    label="Host RAM budget (--max-ram)",
+                    elem_id="settings-max-ram")
                 stream_layers = gr.Checkbox(
                     value=bool(prefs.get("stream_layers")),
                     label="Layer streaming from RAM",
@@ -693,7 +703,7 @@ def build_settings_tab():
 
         # ---- Expert : chaque contrôle s'applique seul --------------------- #
         def _apply_expert(q, eq, fa_, off, til, clip, vae, cm, co,
-                          cd, cv, mv, sl):
+                          cd, cv, mv, mr, sl):
             p = _save(system_mode="manual", auto_optimize=False,
                       quant=None if q == "auto" else q,
                       enc_quant=None if eq == "auto" else eq,
@@ -706,6 +716,7 @@ def build_settings_tab():
                       conv_direct_diffusion=bool(cd),
                       conv_direct_vae=bool(cv),
                       max_vram=(mv or "").strip(),
+                      max_ram=(mr or "").strip(),
                       stream_layers=bool(sl))
             return (_headline(p),
                     _bias_note(hardware.bias_from_prefs(p), p),
@@ -715,7 +726,7 @@ def build_settings_tab():
 
         _expert = [quant, enc_quant, fa, offload, tiling, clip_cpu, vae_cpu,
                    cache_mode, cache_opt, conv_diff, conv_vae, max_vram,
-                   stream_layers]
+                   max_ram, stream_layers]
         for comp in _expert:
             comp.change(_apply_expert, inputs=_expert,
                         outputs=[headline, bias_note, expert_status, mode,

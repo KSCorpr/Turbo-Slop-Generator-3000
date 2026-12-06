@@ -69,9 +69,9 @@ def _roots():
         ("describe", "Qwen/Qwen2.5-VL-3B-Instruct")):
         entries.append((base / name / "model", repo, "main"))
     entries += [(base / "sam2/model", addons.SAM2_REPO, addons.SAM2_REVISION)]
-    from . import kromoss, moss_dmd, krea_distill, krea_realism_v2, taesd
+    from . import h3_image_fidelity, h3_image_pdmd, kromoss, moss_dmd, krea_distill, krea_realism_v2, taesd
     return entries + [(adapter.path().parent, adapter.REPO, adapter.REVISION)
-                      for adapter in (moss_dmd, kromoss, krea_distill, krea_realism_v2)] + [
+                      for adapter in (moss_dmd, kromoss, krea_distill, krea_realism_v2, h3_image_fidelity, h3_image_pdmd)] + [
         (spec.path().parent, spec.repo, spec.revision) for spec in taesd.SPECS.values()]
 
 
@@ -124,13 +124,15 @@ def discover():
     for root, repo, revision in _roots():
         for path in _files(root):
             add(path, repo, path.relative_to(root).as_posix(), revision)
-    # Kandinsky SR / PBR use nested repo paths, whereas the DMD LoRA is renamed.
-    from . import kandinsky_sr, moss_dmd, pbr
+    # Kandinsky SR / PBR / Unlimited-SVG use nested repo paths, whereas the DMD LoRA is renamed.
+    from . import kandinsky_sr, moss_dmd, pbr, unlimited_svg
     for filename in kandinsky_sr.FILES:
         add(kandinsky_sr.model_dir() / filename, kandinsky_sr.MODEL_REPO, filename, kandinsky_sr.MODEL_REVISION)
     for filename in pbr.FP16_FILES:
         add(pbr.iid_dir() / filename, pbr.IID_REPO, filename, pbr.IID_REVISION)
         add(pbr.normals_dir() / filename, pbr.NORMALS_REPO, filename, pbr.NORMALS_REVISION)
+    for filename in unlimited_svg.FILES:
+        add(unlimited_svg.model_dir() / filename, unlimited_svg.REPO, filename, unlimited_svg.REVISION)
     add(moss_dmd.path(), moss_dmd.REPO, moss_dmd.FILENAME, moss_dmd.REVISION)
     for key, spec in addons.SEED_MODELS.items():
         add(addons.root("seedvr2") / "models" / spec, "AInVFX/SeedVR2_comfyUI", spec)

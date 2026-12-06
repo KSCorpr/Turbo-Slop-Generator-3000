@@ -1101,7 +1101,7 @@ def build_generative_tab(model_id: str, title: str,
                         init_image=init_path, strength=float(strength),
                         ref_image=(ref_paths or None), circular=bool(circular),
                         loras=loras,
-                        **{key: True for key in ("moss_dmd", "krea_distill", "krea_realism_v2") if chosen_preset.get(key)},
+                        **{key: True for key in ("moss_dmd", "krea_distill", "krea_realism_v2", "h3_image_fidelity", "h3_image_pdmd") if chosen_preset.get(key)},
                         **({"min_generation_area": 0}
                            if family == "minimax_h3_image" and not min_4mp_canvas else {}),
                         taesd_mode=tae_mode,

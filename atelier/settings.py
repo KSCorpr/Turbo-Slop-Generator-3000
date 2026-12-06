@@ -135,6 +135,9 @@ DEFAULT_PREFS: dict[str, Any] = {
     #   "6" / "cuda0=6,cuda1=4" -> plafond ferme
     # La passe HD l'utilise de toute façon : c'est là que le tout-ou-rien casse.
     "max_vram": "",
+    # Host RAM cap for managed model weights (sd.cpp --max-ram <GiB>, PR #2538).
+    # "" / "0" disables the explicit cap; e.g. "32" or "48" limits host RAM in GiB.
+    "max_ram": "",
     # Streaming des couches depuis leur backend de paramètres. Requiert les
     # poids de diffusion en RAM (`--offload-to-cpu` ou params diffusion=cpu),
     # mais PAS `--max-vram`. Coûteux en bande passante PCIe : opt-in.

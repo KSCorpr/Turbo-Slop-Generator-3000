@@ -221,6 +221,8 @@ base_models:
       extra_flags: ["--rng", "cpu"]
     presets:
       - {name: "Recommended (LCM, 6 steps)", sampler: lcm, scheduler: auto, steps: 6, cfg_scale: 1.0}
+      - {name: "Reference Fidelity LoRA (LCM, 6 steps)", sampler: lcm, scheduler: auto, steps: 6, cfg_scale: 1.0, h3_image_fidelity: true}
+      - {name: "pDMD fast (Euler, 2 steps)", sampler: euler, scheduler: simple, steps: 2, cfg_scale: 1.0, flow_shift: 12.0, h3_image_pdmd: true}
       - {name: "LCM / Simple (6 steps)", sampler: lcm, scheduler: simple, steps: 6, cfg_scale: 1.0}
       - {name: "Balanced (LCM, 8 steps)", sampler: lcm, scheduler: auto, steps: 8, cfg_scale: 1.0}
       - {name: "Detailed (LCM, 12 steps)", sampler: lcm, scheduler: auto, steps: 12, cfg_scale: 1.0}

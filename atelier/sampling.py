@@ -505,6 +505,12 @@ def preset_description(preset: dict) -> str:
     if preset.get("krea_distill"):
         return ("Text-to-image. Install the 438 MB Krea 2 Turbo distillation LoRA in Models. "
                 "Applies it at strength 1 with four fixed Euler steps and CFG 1.")
+    if preset.get("h3_image_fidelity"):
+        return ("Reference editing. Install the 149 MB H3 Image Reference Fidelity LoRA (E10) in Models. "
+                "Preserves faces, clothing, accessories and colors across pose/scene edits (strength 1, applied at runtime).")
+    if preset.get("h3_image_pdmd"):
+        return ("Fast 2-step render. Install the 1.96 GB H3 Image pDMD 2-step LoRA in Models. "
+                "Applies it at strength 1 with 2 Euler steps, Simple scheduler and flow shift 12.")
     return "Baseline preset."
 
 

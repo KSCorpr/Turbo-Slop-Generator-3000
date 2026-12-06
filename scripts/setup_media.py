@@ -362,10 +362,50 @@ def install_pbr():
     print("AI PBR (Marigold IID + Normals) installed. Use Tools & 3D → PBR Maps.", flush=True)
 
 
+def install_unlimited_svg():
+    from atelier import unlimited_svg
+    target = addons.root("unlimited-svg")
+    target.mkdir(parents=True, exist_ok=True)
+    marker = target / "installed.json"
+    marker.unlink(missing_ok=True)
+    py = environment("unlimited-svg")
+    constraints = target / "constraints.txt"
+    if platform.system() == "Darwin":
+        pip(py, "torch", "torchvision")
+        constraints.write_text("", encoding="utf-8")
+    else:
+        constraints.write_text("torch==2.7.1+cu126\ntorchvision==0.22.1+cu126\n", encoding="utf-8")
+        print("Downloading & installing PyTorch CUDA 12.6 (~2.7 GB, this may take a few minutes)...", flush=True)
+        pip(py, "torch==2.7.1+cu126", "torchvision==0.22.1+cu126",
+            "--index-url", "https://download.pytorch.org/whl/cu126")
+    req_args = ["-c", constraints] if constraints.read_text(encoding="utf-8").strip() else []
+    pip(
+        py,
+        *req_args,
+        "transformers==4.46.3",
+        "tokenizers==0.20.3",
+        "safetensors>=0.5,<0.9",
+        "einops>=0.8,<1",
+        "addict>=2.4,<3",
+        "easydict>=1.13,<2",
+        "accelerate>=1.0,<2",
+        "huggingface_hub>=0.26,<1",
+        "Pillow>=10.2,<14",
+    )
+    wrapper = ROOT / "scripts/tools/run_unlimited_svg.py"
+    run(py, wrapper, "--addon-root", target, "--probe")
+    unlimited_svg.download_models()
+    marker.write_text(json.dumps({
+        "repo": unlimited_svg.REPO,
+        "revision": unlimited_svg.REVISION,
+    }), encoding="utf-8")
+    print("Unlimited-SVG installed. Use Tools & 3D → Image to SVG.", flush=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("tool", choices=[
-        "seedvr2", "seedvr2-convrot", "kandinsky-sr", "pbr", "comfyui-backend",
+        "seedvr2", "seedvr2-convrot", "kandinsky-sr", "pbr", "unlimited-svg", "comfyui-backend",
     ])
     parser.add_argument("--precision", choices=["int8", "w4a8"], default="w4a8")
     parser.add_argument("--optimizations", action="store_true",
@@ -377,6 +417,7 @@ def main(argv=None):
     {"seedvr2": install_seed_optimizations if args.optimizations else install_seed,
      "kandinsky-sr": install_kandinsky_sr,
      "pbr": install_pbr,
+     "unlimited-svg": install_unlimited_svg,
      "comfyui-backend": install_comfyui_backend,
      "seedvr2-convrot": lambda: install_seed_convrot(args.precision)}[args.tool]()
 

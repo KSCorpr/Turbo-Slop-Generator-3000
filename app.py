@@ -233,6 +233,7 @@ from atelier.ui.media_tabs import build_seedvr2_tab
 from atelier.ui.kandinsky_sr_tab import build_kandinsky_sr_tab
 from atelier.ui.vintage_restore_tab import build_vintage_restore_tab
 from atelier.ui.pbr_tab import build_pbr_tab
+from atelier.ui.unlimited_svg_tab import build_unlimited_svg_tab
 
 # Force le thème choisi (clair/sombre) quel que soit le réglage du navigateur/OS.
 def _head_for(mode: str) -> str:
@@ -347,6 +348,7 @@ def build_app() -> gr.Blocks:
                                       generation_tabs=generation_tabs)
                     build_vintage_restore_tab()
                     build_pbr_tab()
+                    build_unlimited_svg_tab()
                     build_png_style_tab()
                     build_h3_video_tab()
                     build_threed_tab(pending_3d=pending_3d, tabs=tabs,

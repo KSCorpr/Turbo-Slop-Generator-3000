@@ -292,6 +292,7 @@ class StudioWiringTests(unittest.TestCase):
         names = {"do_generate", "run", "do_png_style", "do_h3_video",
                  "install_h3_video", "run_upscale", "install_ksr",
                  "generate_pbr_stream", "_install_ai",
+                 "run_unlimited_svg_stream", "install_unlimited_svg",
                  "install_comfyui", "start_comfyui",
                  "do_generate3d", "do_depth", "do_bg",
                  "do_describe", "_do_bench", "_on_click", "run_seed",
