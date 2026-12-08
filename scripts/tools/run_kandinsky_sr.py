@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -102,12 +103,96 @@ def _probe(addon_root: Path) -> None:
               f"diffusers={diffusers.__version__})", flush=True)
 
 
+def _upscale_one(pipe, orig_infer, tile_positions, input_path, output_path, args, label: str = "") -> None:
+    with Image.open(input_path) as raw:
+        raw = ImageOps.exif_transpose(raw)
+        has_alpha = raw.mode in ("RGBA", "LA") or (raw.mode == "P" and "transparency" in raw.info)
+        alpha = raw.convert("RGBA").getchannel("A") if has_alpha else None
+        rgb = raw.convert("RGB")
+
+    tile_size = int(getattr(pipe.config, "tile_size", 1024))
+    lq_tile = tile_size // int(args.upscale)
+    stride = max(1, int(lq_tile * (1.0 - float(args.overlap))))
+    n_rows = len(tile_positions(max(rgb.height, lq_tile), lq_tile, stride))
+    n_cols = len(tile_positions(max(rgb.width, lq_tile), lq_tile, stride))
+    total_tiles = n_rows * n_cols
+    print(
+        f"{label}Upscaling {total_tiles} tile(s) ({n_cols} × {n_rows}, tile={tile_size}px, "
+        f"overlap={args.overlap:.2f})…",
+        flush=True,
+    )
+
+    t1 = time.monotonic()
+    done_tiles = [0]
+    if callable(orig_infer):
+        def _logged_infer_tiles(pixels, timestep, dev):
+            t_tile = time.monotonic()
+            out = orig_infer(pixels, timestep, dev)
+            done_tiles[0] += int(pixels.shape[0])
+            dt = time.monotonic() - t_tile
+            elapsed = time.monotonic() - t1
+            rem = max(0, total_tiles - done_tiles[0]) * (elapsed / max(1, done_tiles[0]))
+            print(
+                f"{label}Tile {done_tiles[0]}/{total_tiles} done "
+                f"({dt:.1f}s · elapsed {elapsed:.0f}s · ETA {rem:.0f}s)",
+                flush=True,
+            )
+            return out
+
+        pipe._infer_tiles = _logged_infer_tiles
+
+    try:
+        result = pipe(
+            rgb,
+            upscale_factor=args.upscale,
+            creativity=args.creativity,
+            overlap=args.overlap,
+            tile_batch_size=1,
+        ).images[0]
+    finally:
+        if callable(orig_infer):
+            pipe._infer_tiles = orig_infer
+
+    if alpha is not None:
+        alpha_up = alpha.resize(result.size, Image.Resampling.LANCZOS)
+        result = result.convert("RGBA")
+        result.putalpha(alpha_up)
+
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    result.save(output_path, format="PNG")
+    print(
+        f"{label}Done: {result.size[0]} × {result.size[1]} saved in {time.monotonic() - t1:.1f}s.",
+        flush=True,
+    )
+
+
+def _load_jobs(args, parser: argparse.ArgumentParser) -> list[dict[str, str]]:
+    if args.batch_manifest:
+        raw = json.loads(Path(args.batch_manifest).read_text(encoding="utf-8"))
+        if not isinstance(raw, list) or not raw:
+            parser.error("--batch-manifest must contain a non-empty JSON list.")
+        jobs = []
+        for idx, item in enumerate(raw):
+            if not isinstance(item, dict) or not item.get("input") or not item.get("output"):
+                parser.error(f"Batch manifest entry #{idx} requires 'input' and 'output'.")
+            jobs.append({
+                "input": str(item["input"]),
+                "output": str(item["output"]),
+                "name": str(item.get("name") or Path(item["input"]).name),
+            })
+        return jobs
+    if not args.input or not args.output:
+        parser.error("--input and --output (or --batch-manifest) are required unless --probe is set.")
+    return [{"input": args.input, "output": args.output, "name": Path(args.input).name}]
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description="Kandinsky ImageSR 2.0 standalone runner")
     parser.add_argument("--addon-root", required=True)
     parser.add_argument("--probe", action="store_true")
     parser.add_argument("--input")
     parser.add_argument("--output")
+    parser.add_argument("--batch-manifest", help="JSON file listing {input, output, name?} items to upscale in one load")
     parser.add_argument("--upscale", type=int, choices=(2, 4), default=4)
     parser.add_argument("--creativity", type=int, default=4)
     parser.add_argument("--overlap", type=float, default=0.25)
@@ -120,8 +205,7 @@ def main(argv=None) -> None:
         _probe(addon_root)
         return
 
-    if not args.input or not args.output:
-        parser.error("--input and --output are required unless --probe is set.")
+    jobs = _load_jobs(args, parser)
 
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
     os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
@@ -153,58 +237,20 @@ def main(argv=None) -> None:
     active_mem = _configure_memory(pipe, torch, mem_mode, device, dtype)
     print(f"Pipeline ready in {time.monotonic() - t0:.1f}s (offload={active_mem}).", flush=True)
 
-    with Image.open(args.input) as raw:
-        raw = ImageOps.exif_transpose(raw)
-        has_alpha = raw.mode in ("RGBA", "LA") or (raw.mode == "P" and "transparency" in raw.info)
-        alpha = raw.convert("RGBA").getchannel("A") if has_alpha else None
-        rgb = raw.convert("RGB")
-
-    tile_size = int(getattr(pipe.config, "tile_size", 1024))
-    lq_tile = tile_size // int(args.upscale)
-    stride = max(1, int(lq_tile * (1.0 - float(args.overlap))))
-    n_rows = len(tile_positions(max(rgb.height, lq_tile), lq_tile, stride))
-    n_cols = len(tile_positions(max(rgb.width, lq_tile), lq_tile, stride))
-    total_tiles = n_rows * n_cols
-    print(
-        f"Upscaling {total_tiles} tile(s) ({n_cols} × {n_rows}, tile={tile_size}px, overlap={args.overlap:.2f})…",
-        flush=True,
-    )
-
-    t1 = time.monotonic()
-    done_tiles = [0]
     orig_infer = getattr(pipe, "_infer_tiles", None)
-    if callable(orig_infer):
-        def _logged_infer_tiles(pixels, timestep, dev):
-            t_tile = time.monotonic()
-            out = orig_infer(pixels, timestep, dev)
-            done_tiles[0] += int(pixels.shape[0])
-            dt = time.monotonic() - t_tile
-            elapsed = time.monotonic() - t1
-            rem = max(0, total_tiles - done_tiles[0]) * (elapsed / max(1, done_tiles[0]))
-            print(
-                f"Tile {done_tiles[0]}/{total_tiles} done ({dt:.1f}s · elapsed {elapsed:.0f}s · ETA {rem:.0f}s)",
-                flush=True,
-            )
-            return out
+    t_batch = time.monotonic()
+    total = len(jobs)
+    for idx, job in enumerate(jobs, 1):
+        label = f"[{idx}/{total}] {job['name']}: " if total > 1 else ""
+        _upscale_one(pipe, orig_infer, tile_positions, job["input"], job["output"], args, label=label)
+        if total > 1 and device == "cuda" and hasattr(torch.cuda, "empty_cache"):
+            torch.cuda.empty_cache()
 
-        pipe._infer_tiles = _logged_infer_tiles
-
-    result = pipe(
-        rgb,
-        upscale_factor=args.upscale,
-        creativity=args.creativity,
-        overlap=args.overlap,
-        tile_batch_size=1,
-    ).images[0]
-
-    if alpha is not None:
-        alpha_up = alpha.resize(result.size, Image.Resampling.LANCZOS)
-        result = result.convert("RGBA")
-        result.putalpha(alpha_up)
-
-    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-    result.save(args.output, format="PNG")
-    print(f"Done: {result.size[0]} × {result.size[1]} saved in {time.monotonic() - t1:.1f}s.", flush=True)
+    if total > 1:
+        print(
+            f"Batch complete: {total} image(s) upscaled in {time.monotonic() - t_batch:.1f}s.",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

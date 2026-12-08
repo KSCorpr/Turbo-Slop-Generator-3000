@@ -10,18 +10,63 @@ from . import widgets
 from .media_tabs import seed_source_preview, stream_task
 
 
-def size_info(source, scale) -> str:
-    if not source:
-        return "Import an image to see the output dimensions."
+def size_info(source, scale, folder=None) -> str:
     try:
-        with Image.open(source) as image:
-            width, height = image.size
-            if image.getexif().get(274) in (5, 6, 7, 8):
-                width, height = height, width
-        target = kandinsky_sr.target_size((width, height), int(scale))
-        return f"{width} × {height} → **{target[0]} × {target[1]} px** (×{int(scale)})."
-    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        paths = kandinsky_sr.collect_batch_sources(source, folder=folder)
+    except ValueError as exc:
         return str(exc)
+    if not paths:
+        return "Import one or more images (or enter a folder path) to see the output dimensions."
+    factor = int(scale)
+    if len(paths) == 1:
+        try:
+            width, height = kandinsky_sr.image_dimensions(paths[0])
+            target = kandinsky_sr.target_size((width, height), factor)
+            return f"{width} × {height} → **{target[0]} × {target[1]} px** (×{factor})."
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            return str(exc)
+
+    pairs: list[tuple[tuple[int, int], tuple[int, int]]] = []
+    for path in paths:
+        try:
+            dims = kandinsky_sr.image_dimensions(path)
+            target = kandinsky_sr.target_size(dims, factor)
+            pairs.append((dims, target))
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            return f"{path.name}: {exc}"
+
+    unique_dims = {dims for dims, _ in pairs}
+    if len(unique_dims) == 1:
+        (w, h), (tw, th) = pairs[0]
+        return (
+            f"**{len(paths)} images queued** (all {w} × {h} → **{tw} × {th} px**, ×{factor}) "
+            "— model loads once."
+        )
+    sample = ", ".join(
+        f"{w}×{h}→{tw}×{th}" for (w, h), (tw, th) in pairs[:3]
+    )
+    suffix = ", …" if len(pairs) > 3 else ""
+    return (
+        f"**{len(paths)} images queued** at ×{factor} ({sample}{suffix}) "
+        "— model loads once."
+    )
+
+
+def batch_source_preview(source, folder=None):
+    hidden = gr.update(value=None, visible=False)
+    try:
+        paths = kandinsky_sr.collect_batch_sources(source, folder=folder)
+    except ValueError as exc:
+        return hidden, str(exc)
+    if not paths:
+        return hidden, ""
+    preview_update, info = seed_source_preview(str(paths[0]))
+    if len(paths) == 1:
+        return preview_update, info
+    return (
+        preview_update,
+        f"Batch: {len(paths)} images queued (previewing 1/{len(paths)}: {paths[0].name}).",
+    )
 
 
 def creativity_info(scale, creativity) -> str:
@@ -43,7 +88,8 @@ def build_kandinsky_sr_tab() -> None:
             "### Kandinsky ImageSR 2.0 · one-step diffusion upscaler\n"
             "Prompt-free 5B one-step super-resolution (×2 / ×4) with 1024 px Hanning-blended tiles and "
             "calibrated creativity levels 0–8 (MIT + Apache-2.0). Deterministic (no seed). "
-            "PNG output; transparency is retained."
+            "Drop one or multiple images (or a local folder) — for batches, the model loads once and "
+            "exports individual PNGs plus a downloadable ZIP archive. Transparency is retained."
         )
         with gr.Row():
             install = gr.Button(
@@ -58,10 +104,17 @@ def build_kandinsky_sr_tab() -> None:
         with gr.Row():
             with gr.Column():
                 source = gr.File(
-                    label="Source image",
+                    label="Source image(s) — single or batch",
+                    file_count="multiple",
                     file_types=sorted(kandinsky_sr.IMAGES),
                     type="filepath",
                     elem_id="kandinsky-sr-source",
+                )
+                folder = gr.Textbox(
+                    label="Or local folder path (optional batch)",
+                    placeholder="e.g. C:\\textures\\raw",
+                    info="Optional: process every supported image inside a local folder in a single model load.",
+                    elem_id="kandinsky-sr-folder",
                 )
                 preview = gr.Image(
                     label="Source preview",
@@ -79,7 +132,7 @@ def build_kandinsky_sr_tab() -> None:
                     elem_id="kandinsky-sr-scale",
                 )
                 dimensions = gr.Markdown(
-                    "Import an image to see the output dimensions.",
+                    "Import one or more images (or enter a folder path) to see the output dimensions.",
                     elem_id="kandinsky-sr-size",
                 )
                 creativity = gr.Slider(
@@ -137,13 +190,27 @@ def build_kandinsky_sr_tab() -> None:
                     buttons=widgets.IMAGE_BUTTONS,
                     elem_id="kandinsky-sr-result",
                 )
-                download = gr.File(label="Download PNG", interactive=False)
+                batch_gallery = gr.Gallery(
+                    label="Batch results",
+                    columns=4,
+                    height=280,
+                    visible=False,
+                    object_fit="contain",
+                    elem_id="kandinsky-sr-gallery",
+                )
+                download = gr.File(
+                    label="Download PNG / Batch ZIP",
+                    interactive=False,
+                    elem_id="kandinsky-sr-download",
+                )
         status = gr.Markdown(elem_id="kandinsky-sr-status")
         log = gr.Textbox(label="Progress", lines=8, autoscroll=True)
 
-        source.change(seed_source_preview, inputs=source, outputs=[preview, source_info], queue=False)
-        source.change(size_info, inputs=[source, scale], outputs=dimensions, queue=False)
-        scale.change(size_info, inputs=[source, scale], outputs=dimensions, queue=False)
+        source.change(batch_source_preview, inputs=[source, folder], outputs=[preview, source_info], queue=False)
+        folder.change(batch_source_preview, inputs=[source, folder], outputs=[preview, source_info], queue=False)
+        source.change(size_info, inputs=[source, scale, folder], outputs=dimensions, queue=False)
+        folder.change(size_info, inputs=[source, scale, folder], outputs=dimensions, queue=False)
+        scale.change(size_info, inputs=[source, scale, folder], outputs=dimensions, queue=False)
         scale.change(creativity_info, inputs=[scale, creativity], outputs=creativity_note, queue=False)
         creativity.change(creativity_info, inputs=[scale, creativity], outputs=creativity_note, queue=False)
 
@@ -155,19 +222,48 @@ def build_kandinsky_sr_tab() -> None:
                     "Installed." if artifacts.ready() else "Installation / download needed."
                 )
 
-        def run_upscale(src, sc, creat, ov, dt, mem):
-            for state, path, text in stream_task(
-                lambda report: kandinsky_sr.upscale(
-                    src, int(sc), int(creat), overlap=float(ov), dtype=dt, memory_mode=mem, log=report
+        def run_upscale(src, fld, sc, creat, ov, dt, mem):
+            bundle: dict[str, object] = {}
+
+            def _task(report):
+                outputs, dl = kandinsky_sr.upscale_batch(
+                    src,
+                    int(sc),
+                    int(creat),
+                    overlap=float(ov),
+                    dtype=dt,
+                    memory_mode=mem,
+                    folder=fld,
+                    log=report,
                 )
-            ):
-                yield state, path, path, text
+                bundle["outputs"] = outputs
+                bundle["download"] = dl
+                return dl
+
+            for state, path, text in stream_task(_task):
+                if state == "Completed.":
+                    outputs = bundle.get("outputs") or []
+                    dl = bundle.get("download")
+                    if len(outputs) > 1:
+                        gallery_items = [(str(p), p.name) for p in outputs]
+                        yield (
+                            f"Completed ({len(outputs)} images).",
+                            str(outputs[0]),
+                            gr.update(value=gallery_items, visible=True),
+                            str(dl) if dl else path,
+                            text,
+                        )
+                    else:
+                        single = str(outputs[0]) if outputs else path
+                        yield state, single, gr.update(value=[], visible=False), single, text
+                else:
+                    yield state, None, gr.update(value=[], visible=False), None, text
 
         install.click(install_ksr, outputs=[status, log, installed], **widgets.GPU_QUEUE)
         start.click(
             run_upscale,
-            inputs=[source, scale, creativity, overlap, dtype, memory_mode],
-            outputs=[status, result, download, log],
+            inputs=[source, folder, scale, creativity, overlap, dtype, memory_mode],
+            outputs=[status, result, batch_gallery, download, log],
             **widgets.GPU_QUEUE,
         )
 

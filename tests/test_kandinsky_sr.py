@@ -217,6 +217,16 @@ class KandinskySRTests(unittest.TestCase):
         self.assertIn("0.244", kandinsky_sr_tab.creativity_info(4, 4))
         self.assertIn("0.38", kandinsky_sr_tab.creativity_info(4, 8))
 
+        second = self.root / "second.jpg"
+        Image.new("RGB", (64, 64), (200, 100, 50)).save(second)
+        batch_summary = kandinsky_sr_tab.size_info([str(self.source), str(second)], 2)
+        self.assertIn("**2 images queued**", batch_summary)
+        self.assertIn("model loads once", batch_summary)
+
+        preview_update, info_text = kandinsky_sr_tab.batch_source_preview([str(self.source), str(second)])
+        self.assertTrue(preview_update["visible"])
+        self.assertIn("2 images queued", info_text)
+
         with gr.Blocks() as demo:
             kandinsky_sr_tab.build_kandinsky_sr_tab()
         self.addCleanup(demo.close)
@@ -224,6 +234,140 @@ class KandinskySRTests(unittest.TestCase):
         self.assertIn("Upscale factor", labels)
         self.assertIn("Creativity (calibrated 0–8)", labels)
         self.assertIn("Memory mode", labels)
+        by_id = {getattr(b, "elem_id", None): b for b in demo.blocks.values()}
+        self.assertEqual(getattr(by_id["kandinsky-sr-source"], "file_count", None), "multiple")
+        self.assertIn("kandinsky-sr-folder", by_id)
+        self.assertIn("kandinsky-sr-gallery", by_id)
+        self.assertIn("kandinsky-sr-download", by_id)
+
+    def test_collect_batch_sources_supports_files_folder_and_deduplication(self):
+        batch_dir = self.root / "batch_in"
+        batch_dir.mkdir()
+        img_a = batch_dir / "a_first.png"
+        img_b = batch_dir / "b_second.jpg"
+        (batch_dir / "notes.txt").write_text("ignore me", encoding="utf-8")
+        Image.new("RGB", (32, 32), (1, 2, 3)).save(img_a)
+        Image.new("RGB", (48, 32), (4, 5, 6)).save(img_b)
+
+        found = kandinsky_sr.collect_batch_sources([str(img_a)], folder=f'"{batch_dir}"')
+        self.assertEqual([p.name for p in found], ["a_first.png", "b_second.jpg"])
+
+        with self.assertRaises(ValueError):
+            kandinsky_sr.collect_batch_sources(None, folder=str(self.root / "does_not_exist"))
+
+        empty_dir = self.root / "empty_dir"
+        empty_dir.mkdir()
+        with self.assertRaises(ValueError):
+            kandinsky_sr.collect_batch_sources(None, folder=str(empty_dir))
+
+    def test_upscale_batch_runs_single_offline_manifest_and_exports_zip(self):
+        import zipfile
+
+        self._populate_installed()
+        batch_dir = self.root / "batch_photos"
+        batch_dir.mkdir()
+        img1 = batch_dir / "alpha.png"
+        img2 = batch_dir / "beta.jpg"
+        Image.new("RGBA", (64, 48), (10, 20, 30, 180)).save(img1)
+        Image.new("RGB", (80, 40), (40, 50, 60)).save(img2)
+
+        invocations = []
+
+        def fake_run(cmd, log, env=None):
+            invocations.append(cmd)
+            self.assertEqual(env["HF_HUB_OFFLINE"], "1")
+            self.assertEqual(env["TRANSFORMERS_OFFLINE"], "1")
+            cmd_str = [str(c) for c in cmd]
+            self.assertIn("--batch-manifest", cmd_str)
+            self.assertNotIn("--input", cmd_str)
+            manifest_path = Path(cmd_str[cmd_str.index("--batch-manifest") + 1])
+            entries = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual([e["name"] for e in entries], ["alpha.png", "beta.jpg"])
+            scale = int(cmd_str[cmd_str.index("--upscale") + 1])
+            for entry in entries:
+                with Image.open(entry["input"]) as src_im:
+                    w, h = src_im.size
+                Image.new("RGBA", (w * scale, h * scale), (90, 80, 70, 255)).save(entry["output"])
+
+        job = LocalJob()
+        with patch.object(kandinsky_sr, "JOB", job), \
+             patch.object(job, "run", side_effect=fake_run):
+            outputs, archive_path = kandinsky_sr.upscale_batch(
+                None, 2, 4, folder=str(batch_dir), log=lambda _: None
+            )
+
+        # Entire batch executes in ONE subprocess invocation (model loaded once).
+        self.assertEqual(len(invocations), 1)
+        self.assertEqual(len(outputs), 2)
+        self.assertTrue(outputs[0].name.startswith("alpha_kandinsky-sr2-x2-"))
+        self.assertTrue(outputs[1].name.startswith("beta_kandinsky-sr2-x2-"))
+        self.assertEqual(archive_path.suffix, ".zip")
+        self.assertTrue(archive_path.is_file())
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            self.assertEqual(sorted(zf.namelist()), sorted(p.name for p in outputs))
+
+        # Single-file batch delegates directly to upscale() without creating a ZIP.
+        with patch.object(kandinsky_sr, "upscale", return_value=outputs[0]) as single_mock:
+            single_outputs, single_dl = kandinsky_sr.upscale_batch([str(img1)], 2, 4, log=lambda _: None)
+        single_mock.assert_called_once()
+        self.assertEqual(single_outputs, [outputs[0]])
+        self.assertEqual(single_dl, outputs[0])
+
+    def test_runner_batch_manifest_and_upscale_one_restores_hook_and_preserves_alpha(self):
+        manifest_file = self.root / "manifest.json"
+        out1 = self.root / "out1.png"
+        out2 = self.root / "out2.png"
+        img2 = self.root / "second.png"
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(img2)
+        manifest_file.write_text(
+            json.dumps([
+                {"input": str(self.source), "output": str(out1), "name": "photo.png"},
+                {"input": str(img2), "output": str(out2), "name": "second.png"},
+            ]),
+            encoding="utf-8",
+        )
+        parser = run_kandinsky_sr.argparse.ArgumentParser()
+        args = run_kandinsky_sr.argparse.Namespace(
+            batch_manifest=str(manifest_file), input=None, output=None, upscale=2, creativity=4, overlap=0.25
+        )
+        jobs = run_kandinsky_sr._load_jobs(args, parser)
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual([j["name"] for j in jobs], ["photo.png", "second.png"])
+
+        class _FakePipe:
+            config = type("Cfg", (), {"tile_size": 1024})()
+
+            def __init__(self):
+                self.infer_calls = 0
+
+            def _infer_tiles(self, pixels, timestep, dev):
+                self.infer_calls += 1
+                return pixels
+
+            def __call__(self, rgb, upscale_factor, creativity, overlap, tile_batch_size):
+                w, h = rgb.size
+                # Call _infer_tiles through self so we verify wrapping + restoration.
+                self._infer_tiles(type("P", (), {"shape": (1,)})(), 0.15, "cpu")
+                up = rgb.resize((w * upscale_factor, h * upscale_factor))
+                return type("Res", (), {"images": [up]})()
+
+        pipe = _FakePipe()
+        orig_infer = pipe._infer_tiles
+        tile_pos = lambda side, tile, stride: [0]  # noqa: E731
+        for idx, job in enumerate(jobs, 1):
+            run_kandinsky_sr._upscale_one(
+                pipe, orig_infer, tile_pos, job["input"], job["output"], args, label=f"[{idx}/2] "
+            )
+            # Hook must be restored after every image so it never nests across batch items.
+            self.assertEqual(pipe._infer_tiles, orig_infer)
+
+        self.assertEqual(pipe.infer_calls, 2)
+        with Image.open(out1) as im1:
+            self.assertEqual(im1.mode, "RGBA")
+            self.assertEqual(im1.size, (256, 192))
+        with Image.open(out2) as im2:
+            self.assertEqual(im2.mode, "RGB")
+            self.assertEqual(im2.size, (128, 96))
 
 
 if __name__ == "__main__":
