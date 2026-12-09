@@ -558,6 +558,7 @@ def build_workflow(
     strength: float,
     vae_tiling: bool = True,
     pixel_head_name: str | None = None,
+    use_strata_ring: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Build a native ComfyUI API prompt graph for any catalog image model family."""
     graph: dict[str, dict[str, Any]] = {}
@@ -708,6 +709,19 @@ def build_workflow(
             })
             latent_ref = [lat_id, 0]
 
+    # 6b) Optional StrataRing zero-stall 2-slot pinned DMA offload (after LoRAs, before KSampler).
+    # Only applies to non-GGUF safetensors models (BF16/FP16/INT8 ConvRot/FP8/W4A8).
+    if use_strata_ring and not diffusion_is_gguf:
+        strata_id = add("StrataRingOffload", {
+            "model": model_ref,
+            "vram_cache_mode": "auto_hybrid",
+            "manual_cache_gb": 0.0,
+            "vram_headroom_gb": 3.5,
+            "free_vram_after_sampling": True,
+            "log_stats": True,
+        })
+        model_ref = [strata_id, 0]
+
     # 7) Sampler
     sampler_id = add("KSampler", {
         "model": model_ref,
@@ -768,6 +782,7 @@ def generate(
     strength: float,
     vae_tiling: bool = True,
     use_pixel_head: bool = True,
+    use_strata_ring: bool = True,
     url: str | None = None,
     log: Callable[[str], None] | None = None,
 ) -> list[Path]:
@@ -857,6 +872,12 @@ def generate(
             if pixel_head_name and log:
                 log(f"ComfyUI: Krea-2 PixelHead Zero-VAE decoding active (`{pixel_head_name}`).")
 
+    strata_active = False
+    if use_strata_ring and not diff_gguf and _node_info(base, "StrataRingOffload") is not None:
+        strata_active = True
+        if log:
+            log("ComfyUI: StrataRingOffload active (zero-stall 2-slot pinned DMA + hybrid VRAM cache).")
+
     uploaded_refs = [_upload_image(base, ref) for ref in ref_images]
     uploaded_init = _upload_image(base, init_image) if init_image else None
 
@@ -884,6 +905,7 @@ def generate(
         strength=strength,
         vae_tiling=vae_tiling,
         pixel_head_name=pixel_head_name,
+        use_strata_ring=strata_active,
     )
 
     if log:

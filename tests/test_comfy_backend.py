@@ -233,6 +233,8 @@ class ComfyBackendTests(unittest.TestCase):
                 })
             if url.endswith("/object_info/MiniMaxH3ImageConditioning"):
                 return _FakeResponse(json_data={"MiniMaxH3ImageConditioning": {"input": {"required": {}}}})
+            if url.endswith("/object_info/StrataRingOffload"):
+                return _FakeResponse(json_data={})
             if url.endswith("/history/prompt-123"):
                 return _FakeResponse(json_data={
                     "prompt-123": {
@@ -408,6 +410,8 @@ class ComfyBackendTests(unittest.TestCase):
                 return _FakeResponse(json_data={"VAELoader": {"input": {"required": {"vae_name": [[files["vae"].name]]}}}})
             if url.endswith("/object_info/MiniMaxH3ImageConditioning"):
                 return _FakeResponse(json_data={"MiniMaxH3ImageConditioning": {"input": {"required": {}}}})
+            if url.endswith("/object_info/StrataRingOffload"):
+                return _FakeResponse(json_data={})
             if url.endswith("/history/prompt-retry"):
                 history_calls["n"] += 1
                 if history_calls["n"] <= 2:

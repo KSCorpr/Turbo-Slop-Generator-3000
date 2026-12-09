@@ -753,6 +753,7 @@ def generate(
             strength=float(strength),
             vae_tiling=bool(prefs.get("flags", {}).get("vae_tiling", True)),
             use_pixel_head=bool(prefs.get("comfyui_krea_pixel_head", True)),
+            use_strata_ring=bool(prefs.get("comfyui_strata_ring", True)),
             url=prefs.get("comfyui_url"),
             log=log,
         )

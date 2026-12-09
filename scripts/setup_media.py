@@ -308,6 +308,8 @@ def install_comfyui_backend():
     _install_source("city96/ComfyUI-GGUF", addons.COMFYUI_GGUF_COMMIT, gguf_dir)
     pixel_dir = target / "source" / "custom_nodes" / "ComfyUI-Krea2-PixelHead"
     _install_source("Wither033/ComfyUI-Krea2-PixelHead", addons.COMFYUI_PIXELHEAD_COMMIT, pixel_dir)
+    strata_dir = target / "source" / "custom_nodes" / "ComfyUI-StrataRing"
+    _install_source("alexeyvolkoff/ComfyUI-StrataRing", addons.COMFYUI_STRATARING_COMMIT, strata_dir)
     pixel_head_dir = settings.model_repo_dir(addons.KREA2_PIXELHEAD_REPO) / "pixel_heads"
     pixel_head_dir.mkdir(parents=True, exist_ok=True)
     transfers.hf_hub_download(
@@ -327,8 +329,9 @@ def install_comfyui_backend():
         "commit": addons.COMFYUI_BACKEND_COMMIT,
         "gguf_commit": addons.COMFYUI_GGUF_COMMIT,
         "pixelhead_commit": addons.COMFYUI_PIXELHEAD_COMMIT,
+        "strataring_commit": addons.COMFYUI_STRATARING_COMMIT,
     }), encoding="utf-8")
-    print("ComfyUI backend installed (+ ComfyUI-GGUF + Krea2-PixelHead). "
+    print("ComfyUI backend installed (+ ComfyUI-GGUF + Krea2-PixelHead + StrataRing). "
           "Turbo-Slop-Generator will auto-start it when you generate with ComfyUI.", flush=True)
 
 

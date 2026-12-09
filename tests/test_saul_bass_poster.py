@@ -26,6 +26,7 @@ class SaulBassPosterTests(unittest.TestCase):
             [
                 "qwen-image-2.1-turbo",
                 "minimax-h3-image",
+                "ideogram-4.6-dev",
                 "flux2-klein-9b",
                 "fibo2-edit-turbo",
                 "fibo2-dev",
@@ -59,7 +60,7 @@ class SaulBassPosterTests(unittest.TestCase):
 
     def test_target_dimensions_preserve_vertical_poster_aspect_ratio_and_alignment(self):
         # Classic 2:3 vertical cinema poster (1000x1500)
-        for mid, mult in (("qwen-image-2.1-turbo", 16), ("flux2-klein-9b", 16), ("fibo2-edit-turbo", 16), ("fibo2-dev", 16)):
+        for mid, mult in (("qwen-image-2.1-turbo", 16), ("ideogram-4.6-dev", 16), ("flux2-klein-9b", 16), ("fibo2-edit-turbo", 16), ("fibo2-dev", 16)):
             w, h = engine.target_dimensions((1000, 1500), mid, aspect_mode="match_poster")
             self.assertEqual(w % mult, 0, mid)
             self.assertEqual(h % mult, 0, mid)

@@ -656,7 +656,7 @@ def build_generative_tab(model_id: str, title: str,
                     else:
                         min_4mp_canvas = None
 
-                    if family.startswith("fibo2") or family in {"krea2_realism", "moss_image", "moss_image_turbo", "qwen21", "minimax_h3_image"}:
+                    if family.startswith("fibo2") or family in {"krea2_realism", "moss_image", "moss_image_turbo", "qwen21", "minimax_h3_image", "ideogram4_6"}:
                         if family.startswith("fibo2"):
                             gr.Markdown(
                                 "Fibo accepts plain instructions and layout JSON. Refer to inputs as "
@@ -668,6 +668,12 @@ def build_generative_tab(model_id: str, title: str,
                         elif family == "qwen21":
                             gr.Markdown("For transparency, ask for an RGBA image with an alpha channel. "
                                         "Image editing uses the vision projector downloaded with the model.")
+                        elif family == "ideogram4_6":
+                            gr.Markdown(
+                                "Ideogram 4.6 Dev defaults to **Euler, 12 steps, CFG 1** with the "
+                                "resolution-aware **logit-normal** scheduler. Supports both natural-language "
+                                "prompts and structured JSON captions, plus single- or multi-reference editing. "
+                                "Reuses Qwen3-VL-8B and FLUX.2 VAE. Requires **sd.cpp build 1217+**.")
                         elif family == "minimax_h3_image":
                             gr.Markdown(
                                 "MiniMax H3 Image defaults to **LCM, 6 steps, CFG 1** and works best "
@@ -985,7 +991,7 @@ def build_generative_tab(model_id: str, title: str,
 
             full_prompt = prompt or ""
             is_moss = family.startswith("moss_image")
-            layout_prompt = (is_moss or family.startswith("fibo2")) and full_prompt.lstrip().startswith("{")
+            layout_prompt = (is_moss or family.startswith("fibo2") or family == "ideogram4_6") and full_prompt.lstrip().startswith("{")
             if layout_prompt:
                 try:
                     layout = json.loads(full_prompt)

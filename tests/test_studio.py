@@ -242,7 +242,7 @@ class StudioWiringTests(unittest.TestCase):
         self.assertEqual({m.id for m in registry.load_base_models({})},
                          {"flux2-klein-9b", "qwen-image-2.1-turbo", "moss-image-sft", "moss-image-kromoss",
                           "moss-image-juggernaut-turbo", "fibo2-dev", "fibo2-edit-turbo",
-                          "krea2-turbo", "krea2-realism", "minimax-h3-image"})
+                          "krea2-turbo", "krea2-realism", "minimax-h3-image", "ideogram-4.6-dev"})
         for package in ("image:flux3-klein", "image:z-image-turbo", "tool:enhance", "tool:face",
                         "tool:upscale", "tool:adetailer", "tool:clip", "addon:qwen-layered",
                         "addon:svg", "addon:hivg", "addon:omnisvg", "taesd:taef1",

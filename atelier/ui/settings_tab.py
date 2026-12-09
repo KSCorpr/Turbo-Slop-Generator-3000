@@ -631,6 +631,11 @@ def build_settings_tab():
                 label="ComfyUI · Krea-2 PixelHead Zero-VAE decode (~25× faster)",
                 elem_id="comfyui-pixelhead",
             )
+            comfy_strata_ring = gr.Checkbox(
+                value=bool(prefs.get("comfyui_strata_ring", True)),
+                label="ComfyUI · StrataRing Offload (zero-stall 2-slot pinned DMA for safetensors DiTs)",
+                elem_id="comfyui-strata-ring",
+            )
 
             # Confirmation LOCALE : la ligne d'état du haut est hors de l'écran
             # quand on coche quelque chose ici. Un réglage qui s'applique sans
@@ -645,6 +650,18 @@ def build_settings_tab():
                     )),
                 )[1],
                 inputs=comfy_pixel_head,
+                outputs=expert_status,
+                queue=False,
+            )
+            comfy_strata_ring.input(
+                lambda enabled: (
+                    _save(comfyui_strata_ring=bool(enabled)),
+                    _said(_OK + (
+                        "StrataRing Offload enabled for ComfyUI safetensors models."
+                        if enabled else "StrataRing Offload disabled for ComfyUI."
+                    )),
+                )[1],
+                inputs=comfy_strata_ring,
                 outputs=expert_status,
                 queue=False,
             )

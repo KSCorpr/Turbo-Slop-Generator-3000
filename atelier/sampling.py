@@ -307,7 +307,7 @@ SCHEDULES: dict[str, tuple] = {
 # Familles documentées. Le repli sur « flux2 » vaut pour un modèle inconnu :
 # mieux vaut les verdicts d'un distillé à peu de pas — les plus restrictifs —
 # que pas de verdict du tout.
-FAMILIES = ("flux2", "krea2", "krea2_realism", "qwen21", "moss_image", "moss_image_turbo", "fibo2", "fibo2_turbo", "minimax_h3_image")
+FAMILIES = ("flux2", "krea2", "krea2_realism", "qwen21", "moss_image", "moss_image_turbo", "fibo2", "fibo2_turbo", "minimax_h3_image", "ideogram4_6")
 
 
 def _family(model_family: str) -> str:
@@ -345,6 +345,12 @@ def level(kind: str, key: str, model_family: str) -> str:
         if (kind, key) in (("sampler", "lcm"), ("schedule", "auto"), ("schedule", "simple"), ("schedule", "discrete")):
             return BEST
         if key == "tcd" or (kind == "schedule" and key == "lcm"):
+            return BAD
+        return OK
+    if model_family == "ideogram4_6":
+        if (kind, key) in (("sampler", "euler"), ("schedule", "auto"), ("schedule", "logit_normal")):
+            return BEST
+        if key in ("lcm", "tcd", "euler_cfg_pp", "euler_a_cfg_pp"):
             return BAD
         return OK
     if model_family == "qwen21":
@@ -476,6 +482,13 @@ def rationale(model_family: str) -> str:
                 "targets below 4 MP generate on a 4 MP canvas and Lanczos-downscale "
                 "automatically. Use **Q4_K_M+**, **P-H3**, or **INT8** text encoders "
                 "(avoid Q2_K_M) and detailed English prompts.")
+    if fam == "ideogram4_6":
+        return ("**Ideogram 4.6 Dev** defaults to **Euler, 12 steps and CFG 1.0** with "
+                "sd.cpp's resolution-aware **logit-normal** scheduler (selected automatically "
+                "on **Auto**). Uses one conditional prediction per step; negative prompts have "
+                "no effect at CFG 1. Accepts natural-language prompts and structured JSON captions "
+                "directly, plus single- or multi-reference image editing (`--ref-image`). "
+                "Shares **Qwen3-VL-8B** and the **FLUX.2 VAE**. Requires **sd.cpp build 1217+**.")
     if fam == "qwen21":
         return ("**Qwen Image 2.1 Turbo** uses **Euler, CFG 1.0 and 8 steps**. "
                 "Its fixed sampling sigmas come from the official Turbo checkpoint "

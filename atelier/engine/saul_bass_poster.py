@@ -23,6 +23,7 @@ from . import generate as gen_engine
 EDIT_MODEL_IDS: tuple[str, ...] = (
     "qwen-image-2.1-turbo",
     "minimax-h3-image",
+    "ideogram-4.6-dev",
     "flux2-klein-9b",
     "fibo2-edit-turbo",
     "fibo2-dev",
@@ -242,6 +243,35 @@ RECIPES: dict[str, ModelEditRecipe] = {
         tip=(
             "**Fibo 2.0 Dev** (20 steps, Euler, CFG 5.0 + negative prompt) shines with structured "
             "art-direction briefs and gives strong CFG adherence to Saul Bass's flat graphic codes."
+        ),
+    ),
+    "ideogram-4.6-dev": ModelEditRecipe(
+        model_id="ideogram-4.6-dev",
+        steps=12,
+        cfg_scale=1.0,
+        sampler="euler",
+        scheduler="auto",
+        supports_negative=False,
+        target_pixels=1_048_576,
+        max_pixels=1_500_000,
+        size_multiple=16,
+        prompt_template=(
+            "Reimagine this reference movie poster as a genuine 1950s Saul Bass mid-century "
+            "theatrical one-sheet poster. Preserve the main visual concept, key figure or symbol, "
+            "and exact original title text from the reference, completely abstracting the artwork "
+            "into stark hand-cut construction paper silhouettes, angular geometric blocks, and "
+            "high-impact asymmetric negative space. Render exclusively in a {colors_detailed} with "
+            "flat solid matte silkscreen ink fields and zero photorealistic shading, zero 3D bevels, "
+            "and zero smooth gradients. Set the exact movie title in iconic jagged, irregular hand-cut "
+            "Saul Bass 1950s display typography with a crisp condensed theatrical billing credits block "
+            "at the bottom, printed on matte vintage poster stock with subtle off-register lithograph "
+            "edges and light paper grain."
+        ),
+        negative="",
+        tip=(
+            "**Ideogram 4.6 Dev** (12 steps, Euler, logit-normal, CFG 1.0) excels at crisp poster "
+            "typography, geometric layout, and faithful title preservation in graphic restyling "
+            "(requires sd.cpp build 1217+)."
         ),
     ),
 }

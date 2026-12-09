@@ -801,6 +801,79 @@ base_models:
     vram_min_gb: 12
 
   # --------------------------------------------------------------------------
+  - id: ideogram-4.6-dev
+    name: "Ideogram 4.6 Dev"
+    family: ideogram4_6
+    tags: [generation, editing, text, layout, gguf]
+    description: >
+      Ideogram 4.6 Dev: text-to-image, typography, graphic layout and native
+      single- or multi-reference editing in 12 Euler steps at CFG 1.0 with
+      sd.cpp's resolution-aware logit-normal scheduler. Defaults to leejet's
+      public Q4_K_M GGUF (5.81 GB); Q8_0 GGUF (10.14 GB) is selectable and
+      official INT8 ConvRot (9.59 GB, requires HF license terms) is available
+      as an alternative. Reuses Qwen Image 2.1's Qwen3-VL-8B GGUF encoder and
+      the shared FLUX.2 VAE. Accepts natural-language prompts and structured
+      JSON captions directly. Requires sd.cpp build 1217 or newer (PR #2565).
+      Ideogram 4.6 Non-Commercial License.
+    sources:
+      diffusion:
+        repo: leejet/Ideogram-4.6-dev-GGUF
+        match: "ideogram_4.6-Q4_K_M.gguf"
+        label: "Q4_K_M GGUF (5.81 GB · public default)"
+        selectable:
+          - "ideogram_4.6-Q4_K_M.gguf"
+          - "ideogram_4.6-Q8_0.gguf"
+        alternatives:
+          - repo: ideogram-ai/Ideogram-4.6-dev-Comfy
+            match: "diffusion_models/ideogram_4.6_int8_convrot.safetensors"
+            label: "Official INT8 ConvRot (9.59 GB · requires HF license)"
+      text_encoder:
+        repo: Qwen/Qwen3-VL-8B-Instruct-GGUF
+        match: "Qwen3VL-8B-Instruct-{enc_quant}.gguf"
+        quantizable: true
+      vae:
+        repo: Comfy-Org/flux2-klein-9B
+        match: "split_files/vae/flux2-vae.safetensors"
+    defaults:
+      min_engine_build: 1217
+      steps: 12
+      benchmark_steps: 12
+      cfg_scale: 1.0
+      sampler: euler
+      scheduler: auto
+      flow_shift: 0.0
+      width: 1024
+      height: 1024
+      size_multiple: 16
+      supports_negative: false
+      edit: full
+      max_references: 6
+    presets:
+      - {name: "Recommended (Euler, 12 steps)", sampler: euler, scheduler: auto, steps: 12, cfg_scale: 1.0}
+      - name: "Euler / Logit Normal (12)"
+        sampler: "euler"
+        scheduler: "logit_normal"
+        steps: 12
+        cfg_scale: 1.0
+        experimental: true
+        note: "Explicit logit-normal sigma schedule matching Ideogram 4.6's native flow trajectory at 12 Euler steps and CFG 1."
+      - name: "Res 2S / Logit Normal (12)"
+        sampler: "res_2s"
+        scheduler: "logit_normal"
+        steps: 12
+        cfg_scale: 1.0
+        experimental: true
+        note: "Second-order exponential solver on the logit-normal schedule; higher compute cost per step than Euler at CFG 1."
+      - name: "DPM++ 2M / Simple (16)"
+        sampler: "dpm++2m"
+        scheduler: "simple"
+        steps: 16
+        cfg_scale: 1.0
+        experimental: true
+        note: "Deterministic multistep solver over 16 Simple steps for comparison on typography and fine detail at CFG 1."
+    vram_min_gb: 10
+
+  # --------------------------------------------------------------------------
 
 
 # ============================================================================

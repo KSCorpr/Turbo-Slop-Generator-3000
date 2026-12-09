@@ -327,6 +327,7 @@ def build_app() -> gr.Blocks:
                         ("flux2-klein-9b", "Flux.2 Klein"),
                         ("qwen-image-2.1-turbo", "Qwen Image 2.1 Turbo"),
                         ("minimax-h3-image", "MiniMax H3 Image"),
+                        ("ideogram-4.6-dev", "Ideogram 4.6 Dev"),
                         ("moss-image-sft", "MOSS-Image SFT"),
                         ("moss-image-kromoss", "Kromoss"),
                         ("moss-image-juggernaut-turbo", "Juggernaut Moss Turbo"),
