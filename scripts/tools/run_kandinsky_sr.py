@@ -46,6 +46,50 @@ def _resolve_memory_mode(torch, requested: str) -> str:
     return "gpu"
 
 
+def _try_attach_strata_ring(
+    pipe,
+    torch,
+    cuda_dev,
+    *,
+    pure: bool = False,
+    vram_headroom_gb: float = 3.0,
+) -> str | None:
+    transformer = getattr(pipe, "transformer", None)
+    blocks = getattr(transformer, "visual_transformer_blocks", None)
+    nn_mod = getattr(torch, "nn", None)
+    module_list_cls = getattr(nn_mod, "ModuleList", None)
+    if module_list_cls is None or not isinstance(blocks, module_list_cls) or len(blocks) < 2:
+        return None
+    tools_dir = str(Path(__file__).resolve().parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    from _strata_ring import StrataRingModuleList, inspect_homogeneous_module_list
+
+    if inspect_homogeneous_module_list(blocks, min_blocks=2, min_total_bytes=0) is None:
+        return None
+    ring = StrataRingModuleList(blocks, device=cuda_dev, enable_timing=True)
+    transformer.visual_transformer_blocks = ring
+    # Move only the small head/tail modules (visual_embeddings, out_layer, time_embed_table)
+    # and the VAE to CUDA before sizing the interleaved VRAM cache.
+    transformer.to(cuda_dev)
+    if hasattr(pipe, "vae"):
+        pipe.vae.to(cuda_dev)
+    resident = ring.ensure_gpu_ready(
+        device=cuda_dev,
+        cache_vram_gb=0.0 if pure else -1.0,
+        vram_headroom_gb=vram_headroom_gb,
+    )
+    pipe._strata_ring = ring
+    kind = "strata_pure" if pure else "strata_hybrid"
+    print(
+        f"StrataRing ready ({kind}): {resident}/{len(ring)} resident blocks, "
+        f"{len(ring) - resident} streamed via 2-slot pinned DMA "
+        f"(ring VRAM={ring.active_vram_bytes / (1024 ** 2):.0f} MB, pack={ring.pack_s:.2f}s).",
+        flush=True,
+    )
+    return f"{kind}({resident}/{len(ring)})"
+
+
 def _configure_memory(pipe, torch, mem_mode: str, device: str, dtype) -> str:
     if device != "cuda":
         pipe.to("cpu")
@@ -55,11 +99,24 @@ def _configure_memory(pipe, torch, mem_mode: str, device: str, dtype) -> str:
     if dtype == torch.float16 and hasattr(pipe, "vae"):
         pipe.vae.to(dtype=torch.float32)
 
-    if mem_mode == "sequential":
+    cuda_dev = torch.device("cuda")
+    if mem_mode in ("strata", "strata_pure", "sequential", "model"):
+        try:
+            attached = _try_attach_strata_ring(
+                pipe,
+                torch,
+                cuda_dev,
+                pure=(mem_mode == "strata_pure"),
+            )
+            if attached is not None:
+                return attached
+        except Exception as exc:
+            print(f"StrataRing unavailable ({exc}); falling back to Diffusers offload…", flush=True)
+
+    if mem_mode in ("sequential", "strata", "strata_pure"):
         # Block-level group offload is 5-15x faster than accelerate's leaf-level
         # sequential offload while keeping peak VRAM under ~3.5 GB.
         if hasattr(pipe, "transformer") and hasattr(pipe.transformer, "enable_group_offload"):
-            cuda_dev = torch.device("cuda")
             cpu_dev = torch.device("cpu")
             for use_stream in (True, False):
                 try:
@@ -197,7 +254,11 @@ def main(argv=None) -> None:
     parser.add_argument("--creativity", type=int, default=4)
     parser.add_argument("--overlap", type=float, default=0.25)
     parser.add_argument("--dtype", choices=("auto", "bf16", "fp16"), default="auto")
-    parser.add_argument("--memory-mode", choices=("auto", "sequential", "model", "gpu"), default="auto")
+    parser.add_argument(
+        "--memory-mode",
+        choices=("auto", "strata", "strata_pure", "sequential", "model", "gpu"),
+        default="auto",
+    )
     args = parser.parse_args(argv)
 
     addon_root = Path(args.addon_root)
@@ -240,17 +301,36 @@ def main(argv=None) -> None:
     orig_infer = getattr(pipe, "_infer_tiles", None)
     t_batch = time.monotonic()
     total = len(jobs)
-    for idx, job in enumerate(jobs, 1):
-        label = f"[{idx}/{total}] {job['name']}: " if total > 1 else ""
-        _upscale_one(pipe, orig_infer, tile_positions, job["input"], job["output"], args, label=label)
-        if total > 1 and device == "cuda" and hasattr(torch.cuda, "empty_cache"):
-            torch.cuda.empty_cache()
+    ring = getattr(pipe, "_strata_ring", None)
+    try:
+        for idx, job in enumerate(jobs, 1):
+            label = f"[{idx}/{total}] {job['name']}: " if total > 1 else ""
+            _upscale_one(pipe, orig_infer, tile_positions, job["input"], job["output"], args, label=label)
+            if total > 1 and device == "cuda" and hasattr(torch.cuda, "empty_cache"):
+                torch.cuda.empty_cache()
 
-    if total > 1:
-        print(
-            f"Batch complete: {total} image(s) upscaled in {time.monotonic() - t_batch:.1f}s.",
-            flush=True,
-        )
+        wall_s = time.monotonic() - t_batch
+        if ring is not None:
+            stats = ring.get_stats(wall_s)
+            dma_note = (
+                f", {stats['hidden_dma_pct']}% PCIe DMA hidden "
+                f"(DMA {stats['avg_dma_ms']} ms vs compute {stats['avg_compute_ms']} ms)"
+                if "hidden_dma_pct" in stats
+                else ""
+            )
+            print(
+                f"StrataRing stats: {stats['resident_blocks']}/{stats['num_layers']} resident, "
+                f"ring VRAM {stats['ring_vram_mb']} MB{dma_note}.",
+                flush=True,
+            )
+        if total > 1:
+            print(
+                f"Batch complete: {total} image(s) upscaled in {wall_s:.1f}s.",
+                flush=True,
+            )
+    finally:
+        if ring is not None:
+            ring.release_gpu()
 
 
 if __name__ == "__main__":

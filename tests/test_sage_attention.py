@@ -126,3 +126,70 @@ class SageAttentionTests(unittest.TestCase):
         with self.assertRaises(gr.Error):
             apply(True)
         self.assertTrue(any(not f.queue and f.name == 'apply_sage_attention' for f in demo.fns.values()))
+
+    def test_cuda_int8_attention_supports_turing_and_orders_after_flash_attn(self):
+        from atelier.engine import h3_video
+
+        self.assertFalse(settings.DEFAULT_PREFS['int8_attention'])
+        for gpu in (TURING, RTX, replace(TURING, arch='unknown'), replace(TURING, compute_cap='')):
+            self.assertTrue(sage.int8_gpu_supported(gpu))
+        for gpu in (PASCAL, None, replace(TURING, compute_cap='6.1'),
+                    replace(RTX, arch='unknown', compute_cap='invalid'),
+                    replace(RTX, arch='apple')):
+            self.assertFalse(sage.int8_gpu_supported(gpu))
+
+        # Requires --attn-type flag from sd.cpp PR #2547.
+        self.assertFalse(sage.int8_availability(self.cli, TURING.index)[0])
+        with patch.object(sdcpp, 'supported_options', return_value=OPTIONS | {'--attn-type', '--flash-attn'}):
+            self.assertTrue(sage.int8_availability(self.cli, TURING.index)[0])
+            self.assertTrue(sage.int8_availability(self.cli, RTX.index)[0])
+            self.assertFalse(sage.int8_availability(self.cli, PASCAL.index)[0])
+            # Mixed-GPU auto-fit includes Pascal -> rejected.
+            self.assertFalse(sage.int8_availability(self.cli, TURING.index, all_gpus=True)[0])
+            with patch.object(hardware, 'detect_gpus', return_value=(TURING, RTX)):
+                self.assertTrue(sage.int8_availability(self.cli, TURING.index, all_gpus=True)[0])
+
+            # Must appear AFTER --flash-attn / --diffusion-fa so in-order merging keeps diffusion=int8.
+            for gpu in (TURING, RTX, PASCAL):
+                req = sdcpp.GenRequest(
+                    attn_type='int8', gpu_index=gpu.index,
+                    flash_attn_mode='on', flags={'diffusion_fa': True},
+                )
+                args = sdcpp.memory_args(self.cli, req)
+                if gpu in (TURING, RTX):
+                    self.assertIn('--attn-type', args)
+                    attn_idx = args.index('--attn-type')
+                    self.assertEqual(args[attn_idx + 1], 'diffusion=int8')
+                    self.assertGreater(attn_idx, args.index('--flash-attn'))
+                else:
+                    self.assertNotIn('--attn-type', args)
+
+            # DGL script emits attn_type = "int8".
+            dgl = h3_video.build_pi_h3_dgl_script(
+                model_path=self.root / 'dit.gguf',
+                adapter_path=self.root / 'pi.safetensors',
+                text_path=self.root / 'llm.gguf',
+                vae_path=self.root / 'vae.safetensors',
+                audio_vae_path=self.root / 'audio.safetensors',
+                output_path=self.root / 'out.mp4',
+                prompt='test', width=512, height=512, frames=25, seed=1,
+                raw_sigmas=(1.0, 0.5), attn_type='int8',
+            )
+            self.assertIn('attn_type = "int8"', dgl)
+            self.assertNotIn('sage_attn = true', dgl)
+
+            # Settings UI enables INT8 attention on Turing while SageAttention stays disabled.
+            settings.save_prefs({'system_mode': 'auto', 'auto_gpu_index': TURING.index,
+                                 'gpu_index': TURING.index, 'sage_attention': False, 'int8_attention': False})
+            with gr.Blocks() as demo:
+                settings_tab.build_settings_tab()
+            self.addCleanup(demo.close)
+            sage_toggle = next(b for b in demo.blocks.values() if getattr(b, 'elem_id', '') == 'sage-attention')
+            int8_toggle = next(b for b in demo.blocks.values() if getattr(b, 'elem_id', '') == 'int8-attention')
+            self.assertFalse(sage_toggle.interactive)
+            self.assertTrue(int8_toggle.interactive)
+            apply_int8 = next(f.fn for f in demo.fns.values() if f.name == 'apply_int8_attention')
+            msg = apply_int8(True)
+            self.assertIn('INT8', msg)
+            self.assertTrue(settings.load_prefs()['int8_attention'])
+            self.assertFalse(settings.load_prefs()['sage_attention'])

@@ -120,6 +120,7 @@ class GenRequest:
     preview_method: str = "proj"       # projection légère pour l'aperçu par pas
     preview_interval: int = 1          # une image par pas
     sage_attn: bool = False  # native CUDA attention, independently of memory profiles
+    attn_type: str = ""      # unified --attn-type override (e.g. "int8", sd.cpp PR #2547)
     flags: dict[str, bool] = field(default_factory=dict)
     gpu_index: int | None = None
     # EXPÉRIMENTAL : place l'encodeur de texte sur un autre GPU (ex. 1080 Ti)
@@ -266,10 +267,6 @@ def memory_args(sd_cli: Path | None, req: "GenRequest") -> list[str]:
         args.append("--stream-layers")
     if req.linear_type and "--linear-type" in known:
         args += ["--linear-type", req.linear_type]
-    if req.sage_attn:
-        from .. import sage_attention
-        if sage_attention.availability(sd_cli, req.gpu_index)[0]:
-            args.append("--sage-attn")
     use_modern_fa = bool(req.flash_attn_mode) and "--flash-attn" in known
     if use_modern_fa:
         # Avoid emitting deprecated --diffusion-fa alongside --flash-attn:
@@ -279,6 +276,18 @@ def memory_args(sd_cli: Path | None, req: "GenRequest") -> list[str]:
     args += _flag_args(flags, sd_cli)
     if use_modern_fa:
         args += ["--flash-attn", req.flash_attn_mode]
+    # Emit quantized diffusion attention AFTER flash-attn flags: in sd.cpp
+    # PR #2547, repeated --attn-type / --flash-attn / --diffusion-fa / --sage-attn
+    # merge in order, so a trailing diffusion=int8 or --sage-attn overrides
+    # diffusion attention while keeping FlashAttention for VAE / TE / fallbacks.
+    if req.attn_type == "int8":
+        from .. import sage_attention
+        if sage_attention.int8_availability(sd_cli, req.gpu_index)[0]:
+            args += ["--attn-type", "diffusion=int8"]
+    elif req.sage_attn:
+        from .. import sage_attention
+        if sage_attention.availability(sd_cli, req.gpu_index)[0]:
+            args.append("--sage-attn")
     args += auto_fit_args(sd_cli, req.auto_fit)
 
     if req.auto_fit:
@@ -625,6 +634,7 @@ class VideoRequest:
     hires: "HiresParams | None" = None
     hires_sigmas: str = ""
     sage_attn: bool = False
+    attn_type: str = ""
     flags: dict[str, bool] = field(default_factory=dict)
     gpu_index: int | None = None
     encoder_gpu_index: int | None = None
@@ -717,6 +727,7 @@ def build_vid_gen_cmd(sd_cli: Path, req: VideoRequest, output: Path) -> list[str
         max_ram=req.max_ram,
         stream_layers=req.stream_layers,
         sage_attn=req.sage_attn,
+        attn_type=req.attn_type,
         linear_type=req.linear_type,
         flash_attn_mode=req.flash_attn_mode,
     )

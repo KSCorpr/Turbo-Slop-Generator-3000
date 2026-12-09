@@ -147,13 +147,16 @@ def build_kandinsky_sr_tab() -> None:
                 )
                 with gr.Accordion("Memory, precision & tile overlap", open=False):
                     gr.Markdown(
-                        "The 5B transformer is ~10.25 GB. **Auto** uses sequential layer offload (< 3 GB VRAM) "
-                        "on 11–12 GB GPUs (RTX 2080 Ti / RTX 3060), model offload on 16 GB, and full GPU on 24 GB+."
+                        "The 5B transformer is ~10.25 GB. **Auto** uses **StrataRing hybrid** "
+                        "(pinned 2-slot async DMA + interleaved VRAM cache, with automatic Diffusers fallback) "
+                        "on 8–20 GB GPUs, and full GPU resident on 24 GB+."
                     )
                     memory_mode = gr.Dropdown(
                         [
-                            ("Auto (recommended)", "auto"),
-                            ("Sequential layer offload (lowest VRAM · <=12 GB GPUs)", "sequential"),
+                            ("Auto (recommended — StrataRing hybrid on <=20 GB, full GPU on 24 GB+)", "auto"),
+                            ("StrataRing hybrid (pinned 2-slot DMA + interleaved VRAM cache)", "strata"),
+                            ("StrataRing pure 2-slot (minimum VRAM · 6–8 GB GPUs)", "strata_pure"),
+                            ("Sequential layer offload (Diffusers group offload · <=12 GB GPUs)", "sequential"),
                             ("Model CPU offload (16 GB GPUs)", "model"),
                             ("Full GPU resident (24 GB+ GPUs)", "gpu"),
                         ],

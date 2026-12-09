@@ -93,6 +93,8 @@ DEFAULT_PREFS: dict[str, Any] = {
     "split_mode": "layer",
     # Explicit opt-in survives automatic memory profiles and machine presets.
     "sage_attention": False,
+    # CUDA INT8 attention (sd.cpp PR #2547 --attn-type diffusion=int8, Turing SM75+).
+    "int8_attention": False,
     "auto_optimize": True,      # déduire les flags du matériel
     "quant": None,              # None = recommandé selon VRAM
     "enc_quant": None,          # None = recommandé selon RAM

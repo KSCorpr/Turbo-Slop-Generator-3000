@@ -369,6 +369,59 @@ class KandinskySRTests(unittest.TestCase):
             self.assertEqual(im2.mode, "RGB")
             self.assertEqual(im2.size, (128, 96))
 
+    def test_strata_ring_modes_fallback_and_module_syntax(self):
+        import py_compile
+
+        # Engine accepts strata and strata_pure memory modes cleanly.
+        for mode in ("strata", "strata_pure"):
+            kandinsky_sr.validate_controls(4, 4, 0.25, "auto", mode)
+
+        # Standalone StrataRing streamer compiles cleanly.
+        strata_path = Path(run_kandinsky_sr.__file__).resolve().parent / "_strata_ring.py"
+        self.assertTrue(strata_path.is_file())
+        py_compile.compile(str(strata_path), doraise=True)
+
+        class _FakeTransformer:
+            def __init__(self):
+                self.group_calls = 0
+
+            def enable_group_offload(self, **kwargs):
+                self.group_calls += 1
+
+        class _FakeVae:
+            def to(self, *args, **kwargs):
+                return self
+
+        class _FakePipe:
+            def __init__(self):
+                self.transformer = _FakeTransformer()
+                self.vae = _FakeVae()
+
+            def enable_sequential_cpu_offload(self):
+                pass
+
+        fake_torch = type("T", (), {
+            "float16": "fp16",
+            "float32": "fp32",
+            "bfloat16": "bf16",
+            "device": staticmethod(lambda name: f"dev:{name}"),
+        })()
+
+        # When StrataRing attaches, _configure_memory returns its descriptor without Diffusers group offload.
+        pipe_attached = _FakePipe()
+        with patch.object(run_kandinsky_sr, "_try_attach_strata_ring", return_value="strata_hybrid(24/50)") as attach:
+            mode = run_kandinsky_sr._configure_memory(pipe_attached, fake_torch, "strata", "cuda", "bf16")
+        attach.assert_called_once()
+        self.assertEqual(mode, "strata_hybrid(24/50)")
+        self.assertEqual(pipe_attached.transformer.group_calls, 0)
+
+        # When StrataRing raises (e.g. insufficient pinned RAM), it falls back cleanly to Diffusers block_stream.
+        pipe_fallback = _FakePipe()
+        with patch.object(run_kandinsky_sr, "_try_attach_strata_ring", side_effect=RuntimeError("no pinned RAM")):
+            mode = run_kandinsky_sr._configure_memory(pipe_fallback, fake_torch, "strata_pure", "cuda", "bf16")
+        self.assertEqual(mode, "block_stream")
+        self.assertEqual(pipe_fallback.transformer.group_calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

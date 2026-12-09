@@ -371,11 +371,26 @@ def build_settings_tab():
             return gr.update(value=bool(current.get("sage_attention")) and available,
                              interactive=available, info=note)
 
-        with gr.Accordion("SageAttention (CUDA) — optional", open=False):
+        def refresh_int8_support():
+            current = settings.load_prefs()
+            available, note = sage_attention.int8_availability(
+                settings.find_sd_cli(), settings.generation_gpu_index(current))
+            return gr.update(value=bool(current.get("int8_attention")) and available,
+                             interactive=available, info=note)
+
+        with gr.Accordion("SageAttention / INT8 Attention (CUDA) — optional", open=False):
             sage_update = refresh_sage_support()
-            sage = gr.Checkbox(label="Enable SageAttention", elem_id="sage-attention",
+            sage = gr.Checkbox(label="Enable SageAttention (Ampere RTX 30xx+)", elem_id="sage-attention",
                                value=sage_update["value"], interactive=sage_update["interactive"],
                                info=sage_update["info"])
+            int8_update = refresh_int8_support()
+            int8_attn = gr.Checkbox(
+                label="Enable CUDA INT8 Attention (Turing RTX 20xx+ · sd.cpp --attn-type int8)",
+                elem_id="int8-attention",
+                value=int8_update["value"],
+                interactive=int8_update["interactive"],
+                info=int8_update["info"],
+            )
             sage_refresh = gr.Button("Refresh acceleration support", size="sm")
             sage_status = gr.Markdown("", elem_id="sage-attention-status")
 
@@ -384,12 +399,34 @@ def build_settings_tab():
                 settings.find_sd_cli(), settings.generation_gpu_index(settings.load_prefs()))
             if value and not available:
                 raise gr.Error(reason)
-            _save(sage_attention=bool(value))
+            if value:
+                _save(sage_attention=True, int8_attention=False)
+            else:
+                _save(sage_attention=False)
             return "SageAttention enabled for supported sd.cpp requests." if value else "SageAttention disabled."
 
+        def apply_int8_attention(value):
+            available, reason = sage_attention.int8_availability(
+                settings.find_sd_cli(), settings.generation_gpu_index(settings.load_prefs()))
+            if value and not available:
+                raise gr.Error(reason)
+            if value:
+                _save(int8_attention=True, sage_attention=False)
+            else:
+                _save(int8_attention=False)
+            return (
+                "CUDA INT8 Attention enabled (--attn-type diffusion=int8) for supported sd.cpp requests."
+                if value else "CUDA INT8 Attention disabled."
+            )
+
         sage.input(apply_sage_attention, sage, sage_status, queue=False)
+        sage.input(refresh_int8_support, outputs=int8_attn, queue=False)
+        int8_attn.input(apply_int8_attention, int8_attn, sage_status, queue=False)
+        int8_attn.input(refresh_sage_support, outputs=sage, queue=False)
         sage_refresh.click(refresh_sage_support, outputs=sage, queue=False)
+        sage_refresh.click(refresh_int8_support, outputs=int8_attn, queue=False)
         settings_tab.select(refresh_sage_support, outputs=sage, queue=False)
+        settings_tab.select(refresh_int8_support, outputs=int8_attn, queue=False)
 
         # ------------------------------------------------------------------ #
         #  LE réglage : marge mémoire ou détail

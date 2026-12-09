@@ -394,7 +394,9 @@ def _write_prompt_sidecars(paths: list[Path], req: "GenRequest",
             lines.append(f"MOSS DMD: 8 steps, LoRA strength {dmd_adapter.STRENGTH}, at_runtime")
         if is_krea_distill:
             lines.append(f"Krea 2 Turbo distillation LoRA: checkpoint 133000, strength 1, sigmas {krea_adapter.SIGMAS}")
-        if req.sage_attn:
+        if req.attn_type == "int8":
+            lines.append("INT8 Attention: enabled (--attn-type diffusion=int8)")
+        elif req.sage_attn:
             lines.append("SageAttention: enabled")
         if req.taesd:
             lines.append(f"TAE: {req.taesd.name}, " + ("preview only" if req.taesd_preview_only else "full encoding/decoding"))
@@ -413,6 +415,7 @@ def _write_prompt_sidecars(paths: list[Path], req: "GenRequest",
                 "sampler": req.sampler, "schedule": req.schedule or "auto",
                 "flow_shift": req.flow_shift, "date": date,
                 "sage_attention": req.sage_attn,
+                **({"int8_attention": True} if req.attn_type == "int8" else {}),
                 **({"taesd": req.taesd.name, "taesd_mode": "preview" if req.taesd_preview_only else "full"}
                    if req.taesd else {}),
                 **({"moss_dmd": True, "dmd_lora_strength": dmd_adapter.STRENGTH,
@@ -778,8 +781,8 @@ def generate(
     if model.family == "minimax_h3_image":
         flags = {**flags, "vae_tiling": True}
     # Manual "Automatic (best card)" may leave the saved index empty. Pin
-    # the detected card so SageAttention never lands on CUDA device 0 by chance.
-    if prefs.get("sage_attention") and gpu_index is None:
+    # the detected card so quantized CUDA attention never lands on CUDA device 0 by chance.
+    if (prefs.get("sage_attention") or prefs.get("int8_attention")) and gpu_index is None:
         selected = hardware.auto_profile().gpu
         gpu_index = selected.index if selected else None
     if plan and log:
@@ -948,7 +951,16 @@ def generate(
         # Qwen 2.1. La projection légère autorise l'aperçu à CHAQUE pas.
         preview_method="tae" if tiny_path else "proj",
         preview_interval=1,
-        sage_attn=sage_attention.requested(sd_cli, gpu_index, prefs, log, all_gpus=auto_fit),
+        sage_attn=(
+            False
+            if sage_attention.int8_requested(sd_cli, gpu_index, prefs, log, all_gpus=auto_fit)
+            else sage_attention.requested(sd_cli, gpu_index, prefs, log, all_gpus=auto_fit)
+        ),
+        attn_type=(
+            "int8"
+            if sage_attention.int8_requested(sd_cli, gpu_index, prefs, None, all_gpus=auto_fit)
+            else ""
+        ),
         flags=flags, gpu_index=gpu_index,
         encoder_gpu_index=enc_gpu if split_gpu else None,
         params_backend=params_backend,
@@ -982,6 +994,7 @@ def generate(
             req.flags = {**flags, "offload_to_cpu": True, "vae_tiling": True}
             req.disable_prefetch = True
             req.sage_attn = False
+            req.attn_type = ""
             req.model_args = ["minimax_h3_attn_chunk_budget=0.03125"]
             req.max_vram = sdcpp.max_vram_arg(sdcpp.MAX_VRAM_AUTO,
                                               spare_gib=_OOM_RELIEF_SPARE_GIB)

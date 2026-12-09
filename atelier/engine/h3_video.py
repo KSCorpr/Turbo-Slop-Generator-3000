@@ -170,6 +170,7 @@ def build_pi_h3_dgl_script(
     model_args: str = "",
     linear_type: str = "",
     sage_attn: bool = False,
+    attn_type: str = "",
     temporal_tiling: bool = True,
 ) -> str:
     """Render an sd.cpp DGL script for pi-H3 1.5 (2-step / 4-step T2VA & FL2VA)."""
@@ -185,7 +186,9 @@ def build_pi_h3_dgl_script(
         dit_opts.append(f"model_args = {q(model_args)}")
     if linear_type == "dit=i8":
         dit_opts.append('linear_type = "i8"')
-    if sage_attn:
+    if attn_type == "int8":
+        dit_opts.append('attn_type = "int8"')
+    elif sage_attn:
         dit_opts.append("sage_attn = true")
 
     helper_fns = ""
@@ -427,7 +430,15 @@ def generate_video(
             end_image=Path(end_image) if end_image else None,
             model_args=plan["model_args"][0] if plan["model_args"] else "",
             linear_type=linear_type,
-            sage_attn=bool(prefs.get("sage_attention")),
+            sage_attn=bool(prefs.get("sage_attention")) and not bool(prefs.get("int8_attention")),
+            attn_type=(
+                "int8"
+                if (
+                    bool(prefs.get("int8_attention"))
+                    and "--attn-type" in sdcpp.supported_options(sd_cli)
+                )
+                else ""
+            ),
             temporal_tiling=bool(temporal_tiling),
         )
         with tempfile.TemporaryDirectory(prefix="pih3-dgl-", dir=str(settings.TMP_DIR)) as tmp:
@@ -519,6 +530,7 @@ def generate_video(
                     target_height=hh,
                 )
 
+    use_int8_attn = bool(prefs.get("int8_attention")) and "--attn-type" in sdcpp.supported_options(sd_cli)
     req = sdcpp.VideoRequest(
         diffusion_model=files["diffusion"],
         vae=files["vae"],
@@ -542,7 +554,8 @@ def generate_video(
         temporal_tiling=bool(temporal_tiling),
         hires=hires_params,
         hires_sigmas=hires_sigmas,
-        sage_attn=bool(prefs.get("sage_attention")),
+        sage_attn=bool(prefs.get("sage_attention")) and not use_int8_attn,
+        attn_type="int8" if use_int8_attn else "",
         flags=plan["flags"],
         gpu_index=plan["gpu_index"],
         auto_fit=plan["auto_fit"],

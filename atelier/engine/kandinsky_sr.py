@@ -18,7 +18,7 @@ IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 # Allow up to 8K (8192 x 8192 = 67.1 MP), matching the model card's 4K -> 8K benchmark.
 MAX_OUTPUT_PIXELS = 70_000_000
 VALID_DTYPES = ("auto", "bf16", "fp16")
-VALID_MEMORY_MODES = ("auto", "sequential", "model", "gpu")
+VALID_MEMORY_MODES = ("auto", "strata", "strata_pure", "sequential", "model", "gpu")
 
 
 def validate_controls(scale, creativity, overlap, dtype, memory_mode):
@@ -31,7 +31,7 @@ def validate_controls(scale, creativity, overlap, dtype, memory_mode):
     if dtype not in VALID_DTYPES:
         raise ValueError("Choose a listed precision (auto, bf16 or fp16).")
     if memory_mode not in VALID_MEMORY_MODES:
-        raise ValueError("Choose a listed memory mode (auto, sequential, model or gpu).")
+        raise ValueError("Choose a listed memory mode (auto, strata, strata_pure, sequential, model or gpu).")
 
 
 def target_size(size: tuple[int, int], scale: int) -> tuple[int, int]:
