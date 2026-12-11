@@ -156,14 +156,15 @@ class MiniMaxH3VideoTests(unittest.TestCase):
         self.assertTrue(out_path.with_suffix(".txt").is_file())
 
     def test_learned_3d_upscaler_lightvae_linear_type_i8_and_modern_flash_attn(self):
-        self.assertIn("hyperflow-ref2va-q5", h3_video.DIFFUSION_VARIANTS)
-        self.assertIn("h3-fl2va-w4a8", h3_video.DIFFUSION_VARIANTS)
-        self.assertIn("lightvae-int8", h3_video.VIDEO_VAE_VARIANTS)
+        self.assertEqual(list(h3_video.DIFFUSION_VARIANTS), ["hyperflow-fl2va-q4", "hyperflow-ref2va-q4", "h3-fl2va-q4"])
+        self.assertEqual(list(h3_video.ENCODER_VARIANTS), ["p-h3-int8", "qwen3vl-32b-q4"])
+        self.assertEqual(list(h3_video.VIDEO_VAE_VARIANTS), ["sol-int8", "lightvae-int8"])
+        self.assertEqual(list(h3_video.ADAPTER_VARIANTS), ["none", "pi-h3-1.5-4step"])
 
         up_entry = h3_video.HIRES_UPSCALER_VARIANTS["h3-3d-fp16"]
         assert up_entry is not None
         for entry in (
-            h3_video.DIFFUSION_VARIANTS["hyperflow-ref2va-q5"],
+            h3_video.DIFFUSION_VARIANTS["hyperflow-ref2va-q4"],
             h3_video.ENCODER_VARIANTS["p-h3-int8"],
             h3_video.VIDEO_VAE_VARIANTS["lightvae-int8"],
             h3_video.AUDIO_VAE,
@@ -186,7 +187,7 @@ class MiniMaxH3VideoTests(unittest.TestCase):
             with patch.object(sdcpp, "run", side_effect=fake_run) as run:
                 out_path, _ = h3v_engine.generate_video(
                     prompt="Reference cat dancing",
-                    diffusion_key="hyperflow-ref2va-q5",
+                    diffusion_key="hyperflow-ref2va-q4",
                     encoder_key="p-h3-int8",
                     vae_key="lightvae-int8",
                     ref_images=[ref_img],
@@ -215,7 +216,7 @@ class MiniMaxH3VideoTests(unittest.TestCase):
         assert adapter_entry is not None
         for entry in (
             h3_video.DIFFUSION_VARIANTS["h3-fl2va-q4"],
-            h3_video.ENCODER_VARIANTS["p-h3-w4a8"],
+            h3_video.ENCODER_VARIANTS["p-h3-int8"],
             h3_video.VIDEO_VAE_VARIANTS["sol-int8"],
             h3_video.AUDIO_VAE,
             adapter_entry,
@@ -238,7 +239,7 @@ class MiniMaxH3VideoTests(unittest.TestCase):
             h3v_engine.generate_video(
                 prompt="test",
                 diffusion_key="h3-fl2va-q4",
-                encoder_key="p-h3-w4a8",
+                encoder_key="p-h3-int8",
                 vae_key="sol-int8",
                 adapter_key="pi-h3-1.5-4step",
             )
@@ -268,7 +269,7 @@ class MiniMaxH3VideoTests(unittest.TestCase):
                 out_path, used_seed = h3v_engine.generate_video(
                     prompt="A red fox running in snow",
                     diffusion_key="h3-fl2va-q4",
-                    encoder_key="p-h3-w4a8",
+                    encoder_key="p-h3-int8",
                     vae_key="sol-int8",
                     adapter_key="pi-h3-1.5-4step",
                     init_image=first_img,

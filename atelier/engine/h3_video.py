@@ -350,8 +350,8 @@ def generate_video(
     if use_pi_h3:
         if diff_entry.hyperflow or diff_entry.kind != "fl2va":
             raise ValueError(
-                "pi-H3 1.5 adapters require a MiniMax H3 Base FL2VA checkpoint "
-                "(Pruned W4A8 or Pruned Q4_K_M), not HyperFlow Flash or Ref2VA."
+                "pi-H3 1.5 adapters require the MiniMax H3 Base FL2VA checkpoint "
+                "(Pruned Q4_K_M), not HyperFlow Flash or Ref2VA."
             )
 
     upscaler_entry = catalog.HIRES_UPSCALER_VARIANTS[hires_upscaler]
