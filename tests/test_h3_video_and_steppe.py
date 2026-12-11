@@ -120,9 +120,18 @@ class MiniMaxH3VideoTests(unittest.TestCase):
 
         def fake_run(cmd, **kwargs):
             out = Path(cmd[cmd.index("-o") + 1])
-            out.write_bytes(b"fake-mp4")
+            self.assertEqual(out.suffix, ".avi")
+            out.write_bytes(b"fake-avi")
 
-        with patch.object(sdcpp, "run", side_effect=fake_run) as run:
+        def fake_encode(avi: Path, log=None, *, keep_audio=False):
+            self.assertTrue(keep_audio)
+            mp4 = avi.with_suffix(".mp4")
+            mp4.write_bytes(b"encoded-mp4")
+            avi.unlink()
+            return mp4
+
+        with patch.object(sdcpp, "run", side_effect=fake_run) as run, \
+             patch.object(h3v_engine.video, "encode_mp4", side_effect=fake_encode) as encode:
             out_path, used_seed = h3v_engine.generate_video(
                 prompt="A rally car drifting in snow",
                 diffusion_key="hyperflow-fl2va-q4",
@@ -141,6 +150,8 @@ class MiniMaxH3VideoTests(unittest.TestCase):
                 hires_steps=4,
             )
         self.assertTrue(out_path.is_file())
+        self.assertEqual(out_path.suffix, ".mp4")
+        encode.assert_called_once()
         self.assertEqual(used_seed, 777)
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[cmd.index("--mode") + 1], "vid_gen")
@@ -181,10 +192,18 @@ class MiniMaxH3VideoTests(unittest.TestCase):
 
         def fake_run(cmd, **kwargs):
             out = Path(cmd[cmd.index("-o") + 1])
-            out.write_bytes(b"fake-mp4")
+            self.assertEqual(out.suffix, ".avi")
+            out.write_bytes(b"fake-avi")
+
+        def fake_encode(avi: Path, log=None, *, keep_audio=False):
+            mp4 = avi.with_suffix(".mp4")
+            mp4.write_bytes(b"encoded-mp4")
+            avi.unlink()
+            return mp4
 
         with patch.object(sdcpp, "binary_help", return_value=flags):
-            with patch.object(sdcpp, "run", side_effect=fake_run) as run:
+            with patch.object(sdcpp, "run", side_effect=fake_run) as run, \
+                 patch.object(h3v_engine.video, "encode_mp4", side_effect=fake_encode):
                 out_path, _ = h3v_engine.generate_video(
                     prompt="Reference cat dancing",
                     diffusion_key="hyperflow-ref2va-q4",
@@ -200,6 +219,7 @@ class MiniMaxH3VideoTests(unittest.TestCase):
                     int8_gguf_gemm=True,
                 )
         self.assertTrue(out_path.is_file())
+        self.assertEqual(out_path.suffix, ".mp4")
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[cmd.index("--hires-upscaler") + 1], h3_video.entry_path(up_entry).stem)
         self.assertEqual(cmd[cmd.index("--hires-upscalers-dir") + 1], str(h3_video.entry_path(up_entry).parent))
@@ -261,11 +281,20 @@ class MiniMaxH3VideoTests(unittest.TestCase):
             for line in text.splitlines():
                 if line.strip().startswith("output_path = "):
                     out_p = Path(json.loads(line.split("=", 1)[1].strip()))
-                    out_p.write_bytes(b"fake-pih3-mp4")
+                    self.assertEqual(out_p.suffix, ".avi")
+                    out_p.write_bytes(b"fake-pih3-avi")
                     break
 
+        def fake_encode(avi: Path, log=None, *, keep_audio=False):
+            self.assertTrue(keep_audio)
+            mp4 = avi.with_suffix(".mp4")
+            mp4.write_bytes(b"encoded-pih3-mp4")
+            avi.unlink()
+            return mp4
+
         with patch.object(sdcpp, "binary_help", return_value=flags):
-            with patch.object(sdcpp, "run", side_effect=fake_dgl_run) as run:
+            with patch.object(sdcpp, "run", side_effect=fake_dgl_run) as run, \
+                 patch.object(h3v_engine.video, "encode_mp4", side_effect=fake_encode) as encode:
                 out_path, used_seed = h3v_engine.generate_video(
                     prompt="A red fox running in snow",
                     diffusion_key="h3-fl2va-q4",
@@ -278,6 +307,8 @@ class MiniMaxH3VideoTests(unittest.TestCase):
                     int8_gguf_gemm=True,
                 )
         self.assertTrue(out_path.is_file())
+        self.assertEqual(out_path.suffix, ".mp4")
+        encode.assert_called_once()
         self.assertEqual(used_seed, 99)
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[cmd.index("-M") + 1], "dgl")
@@ -338,11 +369,18 @@ class MiniMaxH3VideoTests(unittest.TestCase):
         ampere = hardware.Gpu(0, "RTX 3090", 24, "ampere", True, "8.6")
 
         def fake_run(cmd, **kwargs):
-            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"fake-mp4")
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"fake-avi")
+
+        def fake_encode(avi: Path, log=None, *, keep_audio=False):
+            mp4 = avi.with_suffix(".mp4")
+            mp4.write_bytes(b"encoded-mp4")
+            avi.unlink()
+            return mp4
 
         with patch.object(hardware, "detect_gpus", return_value=(ampere,)), \
              patch.object(sdcpp, "binary_help", return_value=self.help_flags + " --attn-type --flash-attn"), \
-             patch.object(sdcpp, "run", side_effect=fake_run) as run:
+             patch.object(sdcpp, "run", side_effect=fake_run) as run, \
+             patch.object(h3v_engine.video, "encode_mp4", side_effect=fake_encode):
             h3v_engine.generate_video(
                 prompt="T2VA surfing kitten",
                 diffusion_key="hyperflow-fl2va-q4",
@@ -356,6 +394,25 @@ class MiniMaxH3VideoTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--attn-type") + 1], "diffusion=sol")
         self.assertNotIn("--init-img", cmd)
         self.assertNotIn("-r", cmd)
+
+        # If FFmpeg is unavailable offline, generate_video keeps the saved AVI rather than failing.
+        logs: list[str] = []
+        with patch.object(hardware, "detect_gpus", return_value=(ampere,)), \
+             patch.object(sdcpp, "binary_help", return_value=self.help_flags + " --attn-type --flash-attn"), \
+             patch.object(sdcpp, "run", side_effect=fake_run), \
+             patch.object(h3v_engine.video, "encode_mp4", side_effect=sdcpp.EngineError("offline")):
+            fallback_path, _ = h3v_engine.generate_video(
+                prompt="T2VA offline fallback",
+                diffusion_key="hyperflow-fl2va-q4",
+                encoder_key="p-h3-int8",
+                vae_key="sol-int8",
+                seed=43,
+                log=logs.append,
+            )
+        self.assertEqual(fallback_path.suffix, ".avi")
+        self.assertTrue(fallback_path.is_file())
+        self.assertTrue(fallback_path.with_suffix(".txt").is_file())
+        self.assertTrue(any("keeping saved AVI" in line for line in logs))
 
 
 if __name__ == "__main__":

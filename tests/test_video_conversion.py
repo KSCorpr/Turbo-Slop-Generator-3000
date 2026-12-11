@@ -64,3 +64,30 @@ class VideoConversionTests(unittest.TestCase):
             with self.assertRaises(sdcpp.EngineError):
                 engine.convert_saved_avi("ltx-2.5-../other.avi")
 
+    def test_h3_video_recovery_preserves_stereo_audio_track(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(settings, "OUTPUT_DIR", Path(tmp)):
+            for filename in ("h3-video-20261211-204247-409.avi", "h3-video-pih3-20261211-204500-123.avi"):
+                with self.subTest(filename=filename):
+                    avi = Path(tmp) / filename
+                    avi.write_bytes(b"fake-avi-with-audio")
+                    self.assertIn(avi.name, engine.saved_avis())
+                    captured: list[list[str]] = []
+
+                    def fake_ffmpeg(command, **kwargs):
+                        captured.append(command)
+                        Path(command[-1]).write_bytes(b"mp4-with-aac")
+                        return SimpleNamespace(returncode=0, stderr="")
+
+                    with patch.object(engine, "_ffmpeg_exe", return_value="ffmpeg.exe"), \
+                         patch.object(engine.subprocess, "run", side_effect=fake_ffmpeg):
+                        mp4 = engine.convert_saved_avi(avi.name)
+                    self.assertEqual(mp4.suffix, ".mp4")
+                    self.assertEqual(mp4.read_bytes(), b"mp4-with-aac")
+                    self.assertFalse(avi.exists())
+                    cmd = captured[0]
+                    self.assertNotIn("-an", cmd)
+                    self.assertIn("0:a:0?", cmd)
+                    self.assertIn("aac", cmd)
+
+

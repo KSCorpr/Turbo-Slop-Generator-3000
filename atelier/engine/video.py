@@ -11,7 +11,7 @@ from typing import Callable
 from .. import settings
 from . import sdcpp
 
-OUTPUT_PREFIXES = ("ltx-2.5-",)
+OUTPUT_PREFIXES = ("ltx-2.5-", "h3-video-", "h3-video-pih3-")
 
 
 def _ffmpeg_exe(log: Callable[[str], None] | None = None) -> str:
@@ -50,8 +50,13 @@ def _ffmpeg_exe(log: Callable[[str], None] | None = None) -> str:
             "convert the saved AVI after reinstalling the converter.") from exc
 
 
-def encode_mp4(avi: Path, log: Callable[[str], None] | None = None) -> Path:
-    """sd-cli writes AVI; browser playback needs an H.264 MP4 with no audio."""
+def encode_mp4(
+    avi: Path,
+    log: Callable[[str], None] | None = None,
+    *,
+    keep_audio: bool = False,
+) -> Path:
+    """sd-cli writes AVI natively without FFmpeg; transcode to browser-playable H.264 MP4."""
     if not avi.is_file() or not avi.stat().st_size:
         raise sdcpp.EngineError(f"Video file not found: {avi}")
     try:
@@ -59,12 +64,27 @@ def encode_mp4(avi: Path, log: Callable[[str], None] | None = None) -> Path:
     except sdcpp.EngineError as exc:
         raise sdcpp.EngineError(f"Video saved as {avi}. {exc}") from exc
     mp4 = avi.with_suffix(".mp4")
+    if keep_audio:
+        codec_args = [
+            "-map", "0:v:0", "-map", "0:a:0?",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart",
+        ]
+    else:
+        codec_args = [
+            "-an",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+        ]
     try:
         result = subprocess.run(
             [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-             "-i", str(avi), "-an", "-c:v", "libx264", "-preset", "veryfast",
-             "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-             str(mp4)], capture_output=True, text=True, errors="replace")
+             "-i", str(avi), *codec_args, str(mp4)],
+            capture_output=True, text=True, errors="replace",
+        )
         if result.returncode or not mp4.is_file() or not mp4.stat().st_size:
             raise sdcpp.EngineError(
                 f"Video saved as {avi}, but MP4 encoding failed: "
@@ -89,4 +109,5 @@ def convert_saved_avi(name: str,
     if (not name or "/" in name or "\\" in name or Path(name).name != name
             or not name.startswith(OUTPUT_PREFIXES) or not name.endswith(".avi")):
         raise sdcpp.EngineError("Choose a saved AVI in System → Storage & help.")
-    return encode_mp4(settings.OUTPUT_DIR / name, log=log)
+    keep_audio = name.startswith(("h3-video-", "h3-video-pih3-"))
+    return encode_mp4(settings.OUTPUT_DIR / name, log=log, keep_audio=keep_audio)

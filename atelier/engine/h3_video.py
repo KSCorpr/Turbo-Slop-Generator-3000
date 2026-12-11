@@ -22,7 +22,7 @@ from typing import Callable
 from .. import h3_video as catalog
 from .. import hardware, settings
 from . import generate as gen_engine
-from . import sdcpp
+from . import sdcpp, video
 
 
 FPS = 24
@@ -431,7 +431,9 @@ def generate_video(
 
     if use_pi_h3:
         pi_steps, raw_sigmas = PI_H3_1_5_RAW_SIGMAS[adapter_key]
-        out_path = sdcpp.unique_output("h3-video-pih3", "mp4")
+        # Official sd-cli builds do not link FFmpeg; write AVI natively (video + stereo PCM)
+        # and transcode locally to browser-playable H.264 + AAC MP4 via imageio-ffmpeg.
+        out_path = sdcpp.unique_output("h3-video-pih3", "avi")
         if hires_enable and log:
             log("Note: 2-stage latent hires is skipped when using pi-H3 1.5 adapters.")
         script_text = build_pi_h3_dgl_script(
@@ -479,11 +481,12 @@ def generate_video(
             )
         if not out_path.is_file():
             candidates = sorted(out_path.parent.glob(f"{out_path.stem}.*"))
-            media = [p for p in candidates if p.suffix.lower() in {".mp4", ".avi", ".webm", ".mov"}]
+            media = [p for p in candidates if p.suffix.lower() in {".avi", ".mp4", ".webm", ".mov"}]
             if media:
                 out_path = media[0]
             else:
                 raise sdcpp.EngineError("sd-cli DGL finished without producing a video file.")
+        out_path = _finalize_video_output(out_path, log=log)
         _write_sidecar(
             out_path,
             prompt=clean_prompt,
@@ -580,7 +583,9 @@ def generate_video(
         flash_attn_mode="on",
     )
 
-    out_path = sdcpp.unique_output("h3-video", "mp4")
+    # Official sd-cli builds do not link FFmpeg; write AVI natively (video + stereo PCM)
+    # and transcode locally to browser-playable H.264 + AAC MP4 via imageio-ffmpeg.
+    out_path = sdcpp.unique_output("h3-video", "avi")
     cmd = sdcpp.build_vid_gen_cmd(sd_cli, req, out_path)
 
     if log:
@@ -602,12 +607,13 @@ def generate_video(
     if not out_path.is_file():
         # sd-cli sometimes writes `<stem>.avi` or `<stem>.mp4` depending on build
         candidates = sorted(out_path.parent.glob(f"{out_path.stem}.*"))
-        media = [p for p in candidates if p.suffix.lower() in {".mp4", ".avi", ".webm", ".mov"}]
+        media = [p for p in candidates if p.suffix.lower() in {".avi", ".mp4", ".webm", ".mov"}]
         if media:
             out_path = media[0]
         else:
             raise sdcpp.EngineError("sd-cli finished without producing a video file.")
 
+    out_path = _finalize_video_output(out_path, log=log)
     _write_sidecar(
         out_path,
         prompt=clean_prompt,
@@ -624,6 +630,27 @@ def generate_video(
         hires=hires_params,
     )
     return out_path, s
+
+
+def _finalize_video_output(
+    raw_path: Path,
+    log: Callable[[str], None] | None = None,
+) -> Path:
+    """Transcode sd-cli's native AVI (video + stereo PCM) to H.264 + AAC MP4.
+
+    Falls back cleanly to the saved AVI if FFmpeg is unavailable offline so the
+    completed generation is never lost and can be converted later via Storage & help.
+    """
+    if raw_path.suffix.lower() != ".avi":
+        return raw_path
+    if log:
+        log("Encoding AVI + stereo audio → MP4 (H.264 + AAC)…")
+    try:
+        return video.encode_mp4(raw_path, log=log, keep_audio=True)
+    except sdcpp.EngineError as exc:
+        if log:
+            log(f"Note: MP4 conversion unavailable ({exc}); keeping saved AVI {raw_path.name}.")
+        return raw_path
 
 
 def _write_sidecar(
