@@ -291,6 +291,71 @@ class MiniMaxH3VideoTests(unittest.TestCase):
         self.assertIn("trim_audio = true", script)
         self.assertIn("Adapter: pi-h3-1.5-4step", out_path.with_suffix(".txt").read_text(encoding="utf-8"))
 
+    def test_t2va_mode_selector_checkpoint_pairing_and_sol_attn(self):
+        import gradio as gr
+        from atelier import hardware
+        from atelier.ui import h3_video_tab
+
+        self.assertIn("T2VA / FL2VA", h3_video.DIFFUSION_VARIANTS["hyperflow-fl2va-q4"].label)
+        self.assertEqual([v for _, v in h3_video.VIDEO_MODES], ["t2va", "fl2va", "ref2va"])
+        self.assertEqual(h3_video.preferred_diffusion_for_mode("ref2va", "hyperflow-fl2va-q4"), "hyperflow-ref2va-q4")
+        self.assertEqual(h3_video.preferred_diffusion_for_mode("fl2va", "hyperflow-ref2va-q4"), "hyperflow-fl2va-q4")
+        self.assertEqual(h3_video.preferred_diffusion_for_mode("t2va", "hyperflow-fl2va-q4"), "hyperflow-fl2va-q4")
+
+        with gr.Blocks() as demo:
+            h3_video_tab.build_h3_video_tab()
+        self.addCleanup(demo.close)
+        by_id = {getattr(b, "elem_id", None): b for b in demo.blocks.values()}
+        self.assertEqual(by_id["h3v-mode"].value, "t2va")
+        self.assertIn("h3v-sol-attn", by_id)
+        on_mode = next(f.fn for f in demo.fns.values() if getattr(f.fn, "__name__", "") == "_on_mode_change")
+        diff_upd, hint, first_upd, last_upd, ref_upd, _ = on_mode(
+            "t2va", "hyperflow-fl2va-q4", "p-h3-int8", "sol-int8", "latent-bicubic", "none"
+        )
+        self.assertIn("T2VA", hint)
+        self.assertFalse(first_upd["visible"])
+        self.assertFalse(last_upd["visible"])
+        self.assertFalse(ref_upd["visible"])
+        diff_ref, _, first_r, last_r, ref_r, _ = on_mode(
+            "ref2va", "hyperflow-fl2va-q4", "p-h3-int8", "sol-int8", "latent-bicubic", "none"
+        )
+        self.assertEqual(diff_ref["value"], "hyperflow-ref2va-q4")
+        self.assertFalse(first_r["visible"])
+        self.assertTrue(ref_r["visible"])
+
+        # Sol-Attn emits --attn-type diffusion=sol on Ampere+ when --attn-type is supported.
+        for entry in (
+            h3_video.DIFFUSION_VARIANTS["hyperflow-fl2va-q4"],
+            h3_video.ENCODER_VARIANTS["p-h3-int8"],
+            h3_video.VIDEO_VAE_VARIANTS["sol-int8"],
+            h3_video.AUDIO_VAE,
+        ):
+            p = h3_video.entry_path(entry)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"weights")
+
+        ampere = hardware.Gpu(0, "RTX 3090", 24, "ampere", True, "8.6")
+
+        def fake_run(cmd, **kwargs):
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"fake-mp4")
+
+        with patch.object(hardware, "detect_gpus", return_value=(ampere,)), \
+             patch.object(sdcpp, "binary_help", return_value=self.help_flags + " --attn-type --flash-attn"), \
+             patch.object(sdcpp, "run", side_effect=fake_run) as run:
+            h3v_engine.generate_video(
+                prompt="T2VA surfing kitten",
+                diffusion_key="hyperflow-fl2va-q4",
+                encoder_key="p-h3-int8",
+                vae_key="sol-int8",
+                sol_attn=True,
+                seed=42,
+            )
+        cmd = run.call_args.args[0]
+        self.assertIn("--attn-type", cmd)
+        self.assertEqual(cmd[cmd.index("--attn-type") + 1], "diffusion=sol")
+        self.assertNotIn("--init-img", cmd)
+        self.assertNotIn("-r", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

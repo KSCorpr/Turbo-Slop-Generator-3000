@@ -186,8 +186,8 @@ def build_pi_h3_dgl_script(
         dit_opts.append(f"model_args = {q(model_args)}")
     if linear_type == "dit=i8":
         dit_opts.append('linear_type = "i8"')
-    if attn_type == "int8":
-        dit_opts.append('attn_type = "int8"')
+    if attn_type in ("sol", "int8"):
+        dit_opts.append(f'attn_type = "{attn_type}"')
     elif sage_attn:
         dit_opts.append("sage_attn = true")
 
@@ -321,6 +321,7 @@ def generate_video(
     hires_denoise: float = 0.4,
     hires_upscaler: str = catalog.DEFAULT_HIRES_UPSCALER,
     int8_gguf_gemm: bool = True,
+    sol_attn: bool = False,
     log: Callable[[str], None] | None = None,
 ) -> tuple[Path, int]:
     """Generate a MiniMax H3 MP4/AVI video (with stereo audio) via `sd-cli`."""
@@ -395,16 +396,36 @@ def generate_video(
     prefs = settings.load_prefs()
     plan = memory_plan(sd_cli, prefs, attn_chunk_budget=attn_chunk_budget)
 
+    gpus = hardware.detect_gpus()
+    sel_gpu = next((g for g in gpus if g.index == plan["gpu_index"]), None)
+    if sel_gpu is None:
+        sel_gpu = hardware.auto_profile().gpu
+
     linear_type = ""
     if int8_gguf_gemm:
-        gpus = hardware.detect_gpus()
-        sel_gpu = next((g for g in gpus if g.index == plan["gpu_index"]), None)
-        if sel_gpu is None:
-            sel_gpu = hardware.auto_profile().gpu
         if (sel_gpu is None or sel_gpu.tensor_cores) and sdcpp.gguf_supports_linear_i8(
             files["diffusion"], sd_cli, gen_engine._engine_build_number()
         ):
             linear_type = "dit=i8"
+
+    known_opts = sdcpp.supported_options(sd_cli)
+    eff_attn_type = ""
+    if sol_attn:
+        from .. import sage_attention as _sage
+        if "--attn-type" in known_opts and _sage.gpu_supported(sel_gpu):
+            eff_attn_type = "sol"
+        elif log:
+            log("Sol-Attn skipped: requires NVIDIA Ampere+ (SM80+, RTX 30xx+) and sd.cpp with --attn-type (PR #2558+).")
+    elif bool(prefs.get("int8_attention")) and "--attn-type" in known_opts:
+        eff_attn_type = "int8"
+
+    eff_sage_attn = bool(prefs.get("sage_attention")) and not eff_attn_type
+    mode_tag = (
+        "Ref2VA" if refs
+        else "FL2VA" if (init_image and end_image)
+        else "I2VA" if init_image
+        else "T2VA"
+    )
 
     settings.ensure_dirs()
 
@@ -430,15 +451,8 @@ def generate_video(
             end_image=Path(end_image) if end_image else None,
             model_args=plan["model_args"][0] if plan["model_args"] else "",
             linear_type=linear_type,
-            sage_attn=bool(prefs.get("sage_attention")) and not bool(prefs.get("int8_attention")),
-            attn_type=(
-                "int8"
-                if (
-                    bool(prefs.get("int8_attention"))
-                    and "--attn-type" in sdcpp.supported_options(sd_cli)
-                )
-                else ""
-            ),
+            sage_attn=eff_sage_attn,
+            attn_type=eff_attn_type,
             temporal_tiling=bool(temporal_tiling),
         )
         with tempfile.TemporaryDirectory(prefix="pih3-dgl-", dir=str(settings.TMP_DIR)) as tmp:
@@ -452,9 +466,10 @@ def generate_video(
                 max_ram=plan["max_ram"],
             )
             if log:
-                log(f"MiniMax H3 Video (pi-H3 1.5 · {pi_steps} steps): {diff_entry.label} + {adapter_entry.label}")
+                log(f"MiniMax H3 Video [{mode_tag}] (pi-H3 1.5 · {pi_steps} steps): {diff_entry.label} + {adapter_entry.label}")
                 extra_opt = " · INT8 DiT GEMM (i8)" if linear_type else ""
-                log(f"GPU: {plan['gpu_name']} ({plan['vram_gb']:.0f} GB) · {plan['placement']}{extra_opt}")
+                attn_opt = f" · attn={eff_attn_type}" if eff_attn_type else ""
+                log(f"GPU: {plan['gpu_name']} ({plan['vram_gb']:.0f} GB) · {plan['placement']}{extra_opt}{attn_opt}")
                 log(f"Canvas: {w}×{h} · {frames} frames @ {FPS} fps (~{frames / FPS:.1f} s) · Seed: {s}")
             sdcpp.run(
                 cmd,
@@ -509,7 +524,7 @@ def generate_video(
                     raise sdcpp.EngineError(
                         f"Missing {upscaler_entry.label}. Click 'Install / download selected H3 Video pack' first."
                     )
-                if "--hires-upscalers-dir" not in sdcpp.supported_options(sd_cli):
+                if "--hires-upscalers-dir" not in known_opts:
                     raise sdcpp.EngineError(
                         "Learned H3 latent upscaler requires a newer sd.cpp engine with --hires-upscalers-dir. Run update.bat."
                     )
@@ -530,7 +545,6 @@ def generate_video(
                     target_height=hh,
                 )
 
-    use_int8_attn = bool(prefs.get("int8_attention")) and "--attn-type" in sdcpp.supported_options(sd_cli)
     req = sdcpp.VideoRequest(
         diffusion_model=files["diffusion"],
         vae=files["vae"],
@@ -554,8 +568,8 @@ def generate_video(
         temporal_tiling=bool(temporal_tiling),
         hires=hires_params,
         hires_sigmas=hires_sigmas,
-        sage_attn=bool(prefs.get("sage_attention")) and not use_int8_attn,
-        attn_type="int8" if use_int8_attn else "",
+        sage_attn=eff_sage_attn,
+        attn_type=eff_attn_type,
         flags=plan["flags"],
         gpu_index=plan["gpu_index"],
         auto_fit=plan["auto_fit"],
@@ -570,7 +584,7 @@ def generate_video(
     cmd = sdcpp.build_vid_gen_cmd(sd_cli, req, out_path)
 
     if log:
-        log(f"MiniMax H3 Video: {diff_entry.label}")
+        log(f"MiniMax H3 Video [{mode_tag}]: {diff_entry.label}")
         extra_opt = " · INT8 DiT GEMM (dit=i8)" if linear_type else ""
         log(f"GPU: {plan['gpu_name']} ({plan['vram_gb']:.0f} GB) · {plan['placement']}{extra_opt}")
         log(f"Canvas: {w}×{h} · {frames} frames @ {FPS} fps (~{frames / FPS:.1f} s) · Seed: {s}")

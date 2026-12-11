@@ -280,7 +280,11 @@ def memory_args(sd_cli: Path | None, req: "GenRequest") -> list[str]:
     # PR #2547, repeated --attn-type / --flash-attn / --diffusion-fa / --sage-attn
     # merge in order, so a trailing diffusion=int8 or --sage-attn overrides
     # diffusion attention while keeping FlashAttention for VAE / TE / fallbacks.
-    if req.attn_type == "int8":
+    if req.attn_type == "sol":
+        from .. import hardware, sage_attention
+        if "--attn-type" in known and sage_attention.gpu_supported(hardware.auto_profile(req.gpu_index).gpu):
+            args += ["--attn-type", "diffusion=sol"]
+    elif req.attn_type == "int8":
         from .. import sage_attention
         if sage_attention.int8_availability(sd_cli, req.gpu_index)[0]:
             args += ["--attn-type", "diffusion=int8"]

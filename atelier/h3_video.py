@@ -27,7 +27,7 @@ class WeightEntry:
 DIFFUSION_VARIANTS: dict[str, WeightEntry] = {
     "hyperflow-fl2va-q4": WeightEntry(
         key="hyperflow-fl2va-q4",
-        label="HyperFlow H3 Flash FL2VA · Q4_K_M (9.05 GB · 4-8 steps · 11-12 GB GPU)",
+        label="HyperFlow H3 Flash T2VA / FL2VA · Q4_K_M (9.05 GB · 4-8 steps · 11-12 GB GPU)",
         repo="VideoRebirthAI/hyperflow-h3-flash",
         filename="fl2va_gguf/minimax_h3_fl2va_hyperflow_flash_14b-Q4_K_M.gguf",
         size_gb=9.05,
@@ -37,7 +37,7 @@ DIFFUSION_VARIANTS: dict[str, WeightEntry] = {
     ),
     "hyperflow-fl2va-q5": WeightEntry(
         key="hyperflow-fl2va-q5",
-        label="HyperFlow H3 Flash FL2VA · Q5_K_M (10.3 GB · 4-8 steps)",
+        label="HyperFlow H3 Flash T2VA / FL2VA · Q5_K_M (10.3 GB · 4-8 steps)",
         repo="VideoRebirthAI/hyperflow-h3-flash",
         filename="fl2va_gguf/minimax_h3_fl2va_hyperflow_flash_14b-Q5_K_M.gguf",
         size_gb=10.3,
@@ -47,7 +47,7 @@ DIFFUSION_VARIANTS: dict[str, WeightEntry] = {
     ),
     "hyperflow-fl2va-int8": WeightEntry(
         key="hyperflow-fl2va-int8",
-        label="HyperFlow H3 Flash FL2VA · INT8 ConvRot (16.0 GB · 64 GB RAM offload)",
+        label="HyperFlow H3 Flash T2VA / FL2VA · INT8 ConvRot (16.0 GB · 64 GB RAM offload)",
         repo="VideoRebirthAI/hyperflow-h3-flash",
         filename="fl2va_int8_convrot_comfyui/minimax_h3_fl2va_hyperflow_flash_14b-int8_convrot.safetensors",
         size_gb=16.0,
@@ -87,7 +87,7 @@ DIFFUSION_VARIANTS: dict[str, WeightEntry] = {
     ),
     "h3-fl2va-w4a8": WeightEntry(
         key="h3-fl2va-w4a8",
-        label="MiniMax H3 Base FL2VA · Pruned W4A8 Mixed (12.5 GB · 20-30 steps · build 1139+)",
+        label="MiniMax H3 Base T2VA / FL2VA · Pruned W4A8 Mixed (12.5 GB · 20-30 steps · build 1139+)",
         repo="Kijai/MiniMax-H3-experimental",
         filename="minimax_h3_fl2va_pruned_w4a8_mixed.safetensors",
         size_gb=12.54,
@@ -107,7 +107,7 @@ DIFFUSION_VARIANTS: dict[str, WeightEntry] = {
     ),
     "h3-fl2va-q4": WeightEntry(
         key="h3-fl2va-q4",
-        label="MiniMax H3 Base FL2VA · Pruned Q4_K_M (11.4 GB · 20-30 steps)",
+        label="MiniMax H3 Base T2VA / FL2VA · Pruned Q4_K_M (11.4 GB · 20-30 steps)",
         repo="leejet/MiniMax-H3-GGUF",
         filename="minimax_h3_fl2va_pruned-Q4_K_M.gguf",
         size_gb=11.4,
@@ -126,6 +126,25 @@ DIFFUSION_VARIANTS: dict[str, WeightEntry] = {
         min_build=1088,
     ),
 }
+
+VIDEO_MODES: tuple[tuple[str, str], ...] = (
+    ("📝 T2VA (Text → Video + Audio)", "t2va"),
+    ("🖼️ I2VA / FL2VA (First / Last Frame → Video + Audio)", "fl2va"),
+    ("🎨 Ref2VA (Reference Image → Video + Audio)", "ref2va"),
+)
+
+
+def preferred_diffusion_for_mode(mode: str, current_key: str | None = None) -> str:
+    """Keep current checkpoint when compatible with `mode`, otherwise pick an installed or default match."""
+    wanted_kind = "ref2va" if mode == "ref2va" else "fl2va"
+    cur = DIFFUSION_VARIANTS.get(current_key or "")
+    if cur is not None and (mode == "t2va" or cur.kind == wanted_kind):
+        return cur.key
+    candidates = [e for e in DIFFUSION_VARIANTS.values() if e.kind == wanted_kind]
+    for entry in candidates:
+        if is_installed(entry):
+            return entry.key
+    return candidates[0].key if candidates else DEFAULT_DIFFUSION
 
 ENCODER_VARIANTS: dict[str, WeightEntry] = {
     "p-h3-int8": WeightEntry(

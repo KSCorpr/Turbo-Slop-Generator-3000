@@ -220,11 +220,24 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                         label="INT8 DiT GEMM (GGUF speedup · build 1152+)",
                         scale=1,
                     )
+                    sol_attn = gr.Checkbox(
+                        value=False,
+                        label="Sol-Attn (Ampere RTX 30xx+ · faster H3 attention)",
+                        elem_id="h3v-sol-attn",
+                        scale=1,
+                    )
 
                 with gr.Group():
-                    gr.Markdown(
-                        "**Optional conditioning:** Use **First / Last frame** with `FL2VA` checkpoints, "
-                        "or **Reference image** with `Ref2VA` checkpoints."
+                    video_mode = gr.Radio(
+                        list(catalog.VIDEO_MODES),
+                        value="t2va",
+                        label="Generation mode",
+                        elem_id="h3v-mode",
+                    )
+                    mode_hint = gr.Markdown(
+                        "**T2VA (Text → Video + Audio):** Generates video and stereo audio from your prompt alone "
+                        "(uses any `T2VA / FL2VA` checkpoint — no separate T2VA weight file is needed).",
+                        elem_id="h3v-mode-hint",
                     )
                     with gr.Row():
                         init_img = gr.Image(
@@ -232,18 +245,21 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                             type="pil",
                             buttons=widgets.IMAGE_VIEW_ONLY,
                             height=160,
+                            visible=False,
                         )
                         end_img = gr.Image(
                             label="Last frame (FL2VA, optional)",
                             type="pil",
                             buttons=widgets.IMAGE_VIEW_ONLY,
                             height=160,
+                            visible=False,
                         )
                         ref_img = gr.Image(
                             label="Reference image (Ref2VA only)",
                             type="pil",
                             buttons=widgets.IMAGE_VIEW_ONLY,
                             height=160,
+                            visible=False,
                         )
 
                 with gr.Row():
@@ -299,6 +315,39 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
         def _refresh_ready(diff_k, enc_k, vae_k, up_k, ad_k):
             return _status_text(diff_k, enc_k, vae_k, up_k, ad_k)
 
+        def _on_mode_change(mode, cur_diff, enc_k, vae_k, up_k, ad_k):
+            target_diff = catalog.preferred_diffusion_for_mode(mode, cur_diff)
+            if mode == "fl2va":
+                hint = (
+                    "**I2VA / FL2VA:** Provide a **First frame** (and optional **Last frame**) "
+                    "to guide the animation using a `T2VA / FL2VA` checkpoint."
+                )
+            elif mode == "ref2va":
+                hint = (
+                    "**Ref2VA:** Provide a **Reference image** (and mention `<Picture 1>` in the prompt) "
+                    "using a `Ref2VA` checkpoint."
+                )
+            else:
+                hint = (
+                    "**T2VA (Text → Video + Audio):** Generates video and stereo audio from your prompt alone "
+                    "(uses any `T2VA / FL2VA` checkpoint — no separate T2VA weight file is needed)."
+                )
+            return (
+                gr.update(value=target_diff),
+                hint,
+                gr.update(visible=(mode == "fl2va")),
+                gr.update(visible=(mode == "fl2va")),
+                gr.update(visible=(mode == "ref2va")),
+                _status_text(target_diff, enc_k, vae_k, up_k, ad_k),
+            )
+
+        video_mode.change(
+            _on_mode_change,
+            inputs=[video_mode, diffusion, encoder, vae, hires_upscaler, adapter],
+            outputs=[diffusion, mode_hint, init_img, end_img, ref_img, ready_md],
+            queue=False,
+        )
+
         for dd in (diffusion, encoder, vae, hires_upscaler, adapter):
             dd.change(
                 _refresh_ready,
@@ -333,6 +382,7 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
 
         def do_h3_video(
             prompt_txt,
+            mode_val,
             diff_k,
             enc_k,
             vae_k,
@@ -344,6 +394,7 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
             seed_v,
             temp_tile,
             int8_gemm,
+            sol_on,
             first_im,
             last_im,
             ref_im,
@@ -360,16 +411,18 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                     tmp_dir = Path(tmp)
                     init_p = end_p = None
                     refs_p: list[Path] = []
-                    if isinstance(first_im, Image.Image):
-                        init_p = tmp_dir / "first.png"
-                        first_im.convert("RGB").save(init_p)
-                    if isinstance(last_im, Image.Image):
-                        end_p = tmp_dir / "last.png"
-                        last_im.convert("RGB").save(end_p)
-                    if isinstance(ref_im, Image.Image):
-                        rp = tmp_dir / "ref1.png"
-                        ref_im.convert("RGB").save(rp)
-                        refs_p.append(rp)
+                    if mode_val == "fl2va":
+                        if isinstance(first_im, Image.Image):
+                            init_p = tmp_dir / "first.png"
+                            first_im.convert("RGB").save(init_p)
+                        if isinstance(last_im, Image.Image):
+                            end_p = tmp_dir / "last.png"
+                            last_im.convert("RGB").save(end_p)
+                    elif mode_val == "ref2va":
+                        if isinstance(ref_im, Image.Image):
+                            rp = tmp_dir / "ref1.png"
+                            ref_im.convert("RGB").save(rp)
+                            refs_p.append(rp)
                     return engine.generate_video(
                         prompt=prompt_txt,
                         diffusion_key=diff_k,
@@ -392,6 +445,7 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                         hires_steps=int(hires_st),
                         hires_upscaler=hires_up_k,
                         int8_gguf_gemm=bool(int8_gemm),
+                        sol_attn=bool(sol_on),
                         log=report,
                     )
 
@@ -412,6 +466,7 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
             do_h3_video,
             inputs=[
                 prompt,
+                video_mode,
                 diffusion,
                 encoder,
                 vae,
@@ -423,6 +478,7 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                 seed,
                 temporal_tiling,
                 int8_gguf_gemm,
+                sol_attn,
                 init_img,
                 end_img,
                 ref_img,
