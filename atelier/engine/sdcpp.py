@@ -6,6 +6,7 @@ import re
 import subprocess
 import threading
 import time
+from functools import lru_cache
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -200,10 +201,14 @@ def binary_help(sd_cli: Path | None) -> str:
     return text
 
 
+@lru_cache(maxsize=4)
+def _options_in_help(help_text: str) -> frozenset:
+    return frozenset(re.findall(r"--[A-Za-z][A-Za-z0-9_-]*", help_text))
+
+
 def supported_options(sd_cli: Path | None) -> frozenset:
-    """Ensemble des options longues (« --xxx ») acceptées par le binaire."""
-    return frozenset(re.findall(r"--[A-Za-z][A-Za-z0-9_-]*",
-                                binary_help(sd_cli)))
+    """Cache parsing while still checking for an engine update on disk."""
+    return _options_in_help(binary_help(sd_cli))
 
 
 def auto_fit_args(sd_cli: Path | None, enabled: bool) -> list[str]:
@@ -268,7 +273,10 @@ def memory_args(sd_cli: Path | None, req: "GenRequest") -> list[str]:
     if req.linear_type and "--linear-type" in known:
         args += ["--linear-type", req.linear_type]
     use_modern_fa = bool(req.flash_attn_mode) and "--flash-attn" in known
-    if use_modern_fa:
+    unified_fa = (not use_modern_fa and "--attn-type" in known
+                  and (req.flash_attn_mode or
+                       (flags.get("diffusion_fa") and "--diffusion-fa" not in known)))
+    if use_modern_fa or unified_fa:
         # Avoid emitting deprecated --diffusion-fa alongside --flash-attn:
         # in sd.cpp, --diffusion-fa maps to "--flash-attn off,diffusion=on"
         # and the last occurrence wins, which would disable FA on VAE and TE.
@@ -276,13 +284,16 @@ def memory_args(sd_cli: Path | None, req: "GenRequest") -> list[str]:
     args += _flag_args(flags, sd_cli)
     if use_modern_fa:
         args += ["--flash-attn", req.flash_attn_mode]
+    elif unified_fa:
+        mode = {"on": "flash", "": "diffusion=flash"}.get(req.flash_attn_mode, req.flash_attn_mode)
+        args += ["--attn-type", mode]
     # Emit quantized diffusion attention AFTER flash-attn flags: in sd.cpp
     # PR #2547, repeated --attn-type / --flash-attn / --diffusion-fa / --sage-attn
     # merge in order, so a trailing diffusion=int8 or --sage-attn overrides
     # diffusion attention while keeping FlashAttention for VAE / TE / fallbacks.
     if req.attn_type == "sol":
         from .. import hardware, sage_attention
-        if "--attn-type" in known and sage_attention.gpu_supported(hardware.auto_profile(req.gpu_index).gpu):
+        if sage_attention.sol_available(sd_cli, hardware.auto_profile(req.gpu_index).gpu):
             args += ["--attn-type", "diffusion=sol"]
     elif req.attn_type == "int8":
         from .. import sage_attention
@@ -454,6 +465,18 @@ def max_vram_arg(setting: str, spare_gib: float = 1.0) -> str:
     if s == MAX_VRAM_AUTO:
         return f"-{spare_gib:g}"
     return s
+
+
+def retry_vram_arg(budget: str) -> str:
+    """Reserve at least 3 GiB on retry, preserving any explicit hard limit."""
+    if not budget:
+        return "-3"
+    if budget.startswith("-"):
+        try:
+            return f"-{max(3.0, -float(budget)):g}"
+        except ValueError:
+            pass
+    return budget
 
 
 def max_ram_supported(sd_cli: Path | None) -> bool:
@@ -902,11 +925,19 @@ def child_env_for(gpu_index: int | None,
     dans un mapping de résidence ne désigne pas la carte attendue.
     """
     if all_gpus:
+        from .. import hardware
         env = {**os.environ, "CUDA_DEVICE_ORDER": "PCI_BUS_ID"}
-        env.pop("CUDA_VISIBLE_DEVICES", None)
+        cards = sorted(hardware.detect_gpus(), key=lambda gpu: gpu.index)
+        if cards and all(g.uuid and g.index == i for i, g in enumerate(cards)):
+            env["CUDA_VISIBLE_DEVICES"] = ",".join(g.uuid for g in cards)
+        else:
+            env.pop("CUDA_VISIBLE_DEVICES", None)
         return env
     if gpu_index is not None:
-        return {**os.environ, "CUDA_VISIBLE_DEVICES": str(gpu_index)}
+        from .. import hardware
+        env = dict(os.environ)
+        hardware.pin_cuda(env, gpu_index)
+        return env
     return None
 
 

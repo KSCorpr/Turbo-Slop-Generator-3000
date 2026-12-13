@@ -632,17 +632,34 @@ a slow PCIe link: an encoder can keep its weights on that GPU instead of staging
 them from RAM. The old CLIP/VAE-on-CPU flags remain compatibility fallbacks.
 
 ### Automatic system settings by model
-**Settings → System settings** starts on **Automatic for each model**. At every
-generation, the app checks the selected model's installed image weights, the
-VRAM actually free, the output size and any reference image. When the image
-weights fit with compute headroom, it keeps diffusion and VAE on the GPU and
-keeps the text encoder's weights in RAM while its computation runs on the GPU.
-When they do not fit, it asks a recent sd.cpp to place the modules automatically
-with a VRAM budget. Older engines use RAM staging and layer streaming if the
-respective options exist. The system choices table shows a preview for every
-installed model; the available VRAM is measured again on each run. Installing
-a model or changing a GGUF weight can therefore change its system plan without
-touching Settings.
+**System → Settings → Automatic for each model** selects a placement for
+every sd.cpp image. The estimate includes the installed diffusion and VAE
+files, active LoRAs, text encoders, image references and the final dimensions
+of a native HD pass. On 11–12 GiB cards the initial reserve is 2 GiB and grows
+with resolution and references. The table previews the default size. Generation
+checks free VRAM again when it starts.
+
+When the entire package fits with additional headroom, the text and image
+weights can stay on the selected RTX. Otherwise the app first stages the text
+weights in RAM, keeping computation on the RTX. Larger models use the engine's
+automatic placement or a compatible RAM fallback. The **More memory headroom**
+profile skips full text residency. A memory error can trigger one lower-memory
+attempt without changing the requested resolution.
+
+On the **RTX 3060 + GTX 1080 Ti**, Auto selects the 12 GB RTX for image
+generation. The manual Home preset also assigns Image → prompt to the GTX.
+On the **RTX 2080 Ti**, the Office preset keeps the text weights in RAM.
+Both presets and Auto use the selected physical card for sd.cpp and compatible
+Python tools. Restart any running managed ComfyUI server after switching GPUs.
+
+MiniMax H3 video uses smaller automatic attention chunks on busy 11–12 GiB
+cards, for long clips and for HD, including the second pass. Explicit chunk
+settings still work. Kandinsky SR Auto accounts for the largest output in the
+batch. With sufficient free memory it can share a transformer pass between two
+tiles and slice the VAE work. On a CUDA memory error it can retry the affected
+image with a single tile and no resident block cache. Manual modes use one tile.
+These decisions are heuristics. The actual speed depends on the weights,
+resolution, available memory and transfer bandwidth.
 
 **Balanced** needs no adjustment. The optional **More memory headroom / More
 detail** priority shifts the automatic GGUF target one notch. An explicit GGUF
@@ -663,7 +680,7 @@ ambiguous.
 
 **Manual / measured configuration** restores saved expert flags, quantization
 and GPU placement. The benchmark still compares configurations without saving
-them and its **Apply the fastest** button switches to Manual (see
+them. **Apply recommended profile** keeps Auto if Auto wins (see
 [Measured hardware profile](#measured-hardware-profile)).
 
 Everything sd.cpp exposes for deliberate overrides lives under the folded
@@ -722,33 +739,13 @@ single mutually-exclusive strategy:
 - **Text encoder computed on the 2nd card, weights in RAM** — a compatibility
   fallback kept as a measurable option. It can win on unusual topologies, but
   normally loses to resident weights because it crosses PCIe repeatedly.
-- **Auto-fit** — `--auto-fit on`. **It is no longer a multi-GPU feature**, and
-  this section used to say it was. Current sd.cpp picks **one** GPU for
-  diffusion / encoder / VAE *computation* — the one with the most free memory —
-  then places the *weights* on that GPU, in RAM, on another GPU or on disk, in
-  that order, according to what fits. On a single 11–12 GB card that tiered
-  placement is exactly the problem we otherwise hand-tune, which makes it worth
-  measuring rather than assuming.
-  Two things follow. It is **on by default** when the flag is omitted, so the
-  app sends `off` explicitly when you have not asked for it. And an explicit
-  `--backend` or `--params-backend` **disables it regardless of argument
-  order** — so the encoder-split placement, which sets one,
-  silently win over it. That is why the app never sends both.
-  It remains memory-aware, not topology-aware: on a mismatched pair or a PCIe
-  x4 secondary slot, benchmark it instead of assuming that more aggregate VRAM
-  means more speed.
-  **So the benchmark measures it**, on every machine including single-GPU ones,
-  as the profile `single-autofit` — “placement left to sd.cpp”. It sits
-  *second* in the list, behind the current behaviour: profiles separated by
-  less than the measured noise are resolved in favour of the earlier one, so a
-  tie can never silently change how your machine runs. If it wins, **Apply the
-  measured profile** turns it on; nothing here is a new checkbox to understand.
-  One consequence inside the app: under auto-fit the out-of-memory retry cannot
-  be “put the text encoder in RAM” any more — that shortcut is translated
-  upstream into a `--backend` assignment, which *disables auto-fit*, so the
-  retry would have relaunched the command that had just failed. It now deepens
-  the budget instead (`--max-vram -3`, i.e. free memory minus 3 GiB), which
-  makes the planner move a whole module down its own ladder.
+- **Auto-fit** lets sd.cpp distribute weights between the chosen card and
+  system memory. The app exposes only that card, using its CUDA UUID when
+  available. This keeps inference on the RTX even if a GTX has more free memory.
+  An explicit encoder split is a separate strategy. An assignment through
+  `--backend` or `--params-backend` disables the upstream planner.
+  A memory retry can reserve at least 3 GiB with `--max-vram -3` and turn off
+  prefetch. Explicit hard limits and stricter reserves are preserved.
   **The flag's shape changed upstream**: it was a bare switch and now requires
   `on` or `off`. Sent bare to a recent engine it would swallow the next
   argument as its value, so the binary's help text is parsed rather than its
@@ -860,28 +857,22 @@ distilled models the gain is small and artifacts are possible, hence **off by
 default**. Requires a recent engine (`update.bat`).
 
 ### Measured hardware profile
-**Settings → 🧪 Measure this machine** runs a fixed 512×512 / 4-step / seed
-424242 generation through every sensible placement: main GPU with RAM staging,
-**placement left to sd.cpp** (`--auto-fit on`), and — with a second card —
-encoder resident on the second GPU plus the staged dual-GPU path. The first two
-run on any machine, so a single-card PC has something to compare as well; that
-is the whole reason auto-fit is here rather than behind a checkbox.
+In **System → Settings**, choose an installed text-to-image model and
+512, 1024 (default) or 1536 pixels per side under **Measurement details**.
+Click **Measure on my machine**. The sd.cpp test uses seed 424242 and the
+model's short benchmark schedule. Some models enforce a larger internal size.
+It compares RAM staging and auto-fit with the active automatic or machine
+profile. A secondary GPU without Tensor Cores is optional and its result is
+for comparison only. ComfyUI manages its own placement.
 
-**How it measures matters more than what it measures.** Each placement gets one
-**discarded warm-up run** followed by **three timed runs**, and the reported
-figure is the **median**, not a single sample. Without the warm-up, the first
-placement tested pays the cold-disk cost of reading ~9 GB of GGUF while the
-later ones hit the OS page cache — the ranking would then tell you the order the
-tests ran in, not which placement is faster. Peak VRAM is reported **over the
-baseline measured just before each run**, so what the desktop already occupied
-does not land in the number.
-
-A winner is only declared when it beats the runners-up by **more than the
-measured spread** (max − min across the timed runs). When two placements sit
-inside the noise, the report keeps the **simpler** one rather than pretending to
-split them. The log streams while the test runs and **⏹️ Stop** ends it cleanly
-after the run in progress. Running the test never alters your preferences —
-applying the profile is a separate, explicit click.
+Each profile gets one warm-up and three timed generations. The report shows
+the median, range (maximum minus minimum) and sampled peak VRAM increase from
+the pre-run baseline. A failed run cannot win through an automatic retry.
+Close results favor the earlier, simpler profile. Stop takes effect between
+runs. Saving the JSON leaves preferences unchanged. **Apply recommended profile**
+changes the system setting globally, so a manual placement chosen for one model
+may perform differently with another. Return to **Automatic for each model**
+to restore per-model placement.
 
 ### Direct convolution (memory)
 

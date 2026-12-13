@@ -36,6 +36,7 @@ class Gpu:
     bus_id: str = ""
     pcie_gen: str = ""
     pcie_width: str = ""
+    uuid: str = field(default="", repr=False)
 
     @property
     def is_apple(self) -> bool:
@@ -204,15 +205,16 @@ def detect_gpus() -> tuple[Gpu, ...]:
     # Le lien PCIe est interrogé séparément : certains pilotes anciens ne
     # connaissent pas ces champs. Une requête combinée ferait alors perdre
     # aussi compute_cap et driver_version, pourtant disponibles.
-    pci: dict[int, tuple[str, str, str]] = {}
-    pci_out = _nvidia_smi(
-        "index,pci.bus_id,pcie.link.gen.current,pcie.link.width.current")
+    pci: dict[int, tuple[str, str, str, str]] = {}
+    pci_fields = "index,pci.bus_id,pcie.link.gen.current,pcie.link.width.current"
+    pci_out = _nvidia_smi(pci_fields + ",uuid") or _nvidia_smi(pci_fields)
     if pci_out:
         for row in pci_out.strip().splitlines():
             cols = [p.strip() for p in row.split(",")]
             if len(cols) >= 4:
                 try:
-                    pci[int(cols[0])] = (cols[1], cols[2], cols[3])
+                    uuid = cols[4] if len(cols) > 4 and cols[4].startswith("GPU-") else ""
+                    pci[int(cols[0])] = (cols[1], cols[2], cols[3], uuid)
                 except ValueError:
                     pass
 
@@ -240,11 +242,26 @@ def detect_gpus() -> tuple[Gpu, ...]:
             # cores. Le nom est ici la seule façon de les distinguer.
             if re.search(r"GTX\s?16\d\d", name.upper()):
                 tc = False
-        bus, gen, width = pci.get(idx, ("", "", ""))
+        bus, gen, width, uuid = pci.get(idx, ("", "", "", ""))
         gpus.append(Gpu(idx, name, round(vram, 1), arch, tc,
-                        compute_cap=cc, driver=driver, bus_id=bus,
+                        compute_cap=cc, driver=driver, bus_id=bus, uuid=uuid,
                         pcie_gen=gen, pcie_width=width))
     return tuple(gpus)
+
+
+def select_gpu(gpus, index: int | None = None) -> Gpu | None:
+    """Resolve Auto and portable settings that refer to a missing card."""
+    selected = next((g for g in gpus if g.index == index), None)
+    return selected or max(gpus, key=lambda g: (g.vram_gb, g.tensor_cores), default=None)
+
+
+def pin_cuda(env: dict, index: int) -> None:
+    """Make the selected physical card cuda:0, including under FASTEST_FIRST."""
+    gpu = next((g for g in detect_gpus() if g.index == index), None)
+    if gpu is not None and gpu.is_apple:
+        return
+    env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+    env["CUDA_VISIBLE_DEVICES"] = gpu.uuid if gpu and gpu.uuid else str(index)
 
 
 def free_vram_gb(index: int | None = None) -> float:
@@ -474,20 +491,12 @@ def auto_profile(gpu_index: int | None = None) -> Profile:
     ram = detect_ram_gb()
     notes: list[str] = []
 
-    gpu: Gpu | None = None
-    if gpus:
-        if gpu_index is not None:
-            gpu = next((g for g in gpus if g.index == gpu_index), None)
-        if gpu is None:
-            # À VRAM égale, une RTX doit gagner face à une Pascal : choisir
-            # selon l'ordre retourné par nvidia-smi pouvait envoyer le calcul
-            # fp16 sur la GTX 1080 Ti alors qu'une RTX 2080 Ti était présente.
-            gpu = max(gpus, key=lambda g: (g.vram_gb, g.tensor_cores))
-        if len(gpus) > 1:
-            notes.append(
-                t("{n} GPUs detected — compute pinned to #{idx} ({name}). "
-                  "Changeable in Settings.").format(
-                    n=len(gpus), idx=gpu.index, name=gpu.name))
+    gpu = select_gpu(gpus, gpu_index)
+    if gpu and len(gpus) > 1:
+        notes.append(
+            t("{n} GPUs detected — compute pinned to #{idx} ({name}). "
+              "Changeable in Settings.").format(
+                n=len(gpus), idx=gpu.index, name=gpu.name))
 
     if gpu is None:
         notes.append(t("No NVIDIA GPU detected: CPU mode (very slow). Check "
@@ -546,8 +555,7 @@ def auto_profile(gpu_index: int | None = None) -> Profile:
     notes.append(t("VRAM {vram} GB ({arch}) -> diffusion in {quant}.").format(
         vram=f"{vram:.0f}", arch=gpu.arch, quant=quant))
     if ram:
-        notes.append(t("RAM {ram} GB -> text encoder in {enc} (offloaded to "
-                       "RAM, no VRAM cost).").format(
+        notes.append(t("RAM {ram} GB -> text encoder in {enc}.").format(
                         ram=f"{ram:.0f}", enc=enc_quant))
     if vram < 10:
         notes.append(t("Tight VRAM: prefer resolutions ≤ 768 px and a lower "
@@ -657,8 +665,8 @@ MACHINE_PRESETS: tuple = (
     MachinePreset(
         key="home",
         label="🏠 Home — RTX 3060 12 GB + GTX 1080 Ti",
-        summary="The 3060 draws and reads your text; the 1080 Ti runs the "
-                "Image → prompt tool and holds weights.",
+        summary="The 3060 runs image generation and prompt encoding. "
+                "The 1080 Ti runs Image → prompt.",
         cards=((r"RTX\s*3060(?!\s*TI)", 11.5), (r"GTX\s*1080\s*TI", 10.0)),
         build=_home_prefs),
     MachinePreset(
@@ -714,8 +722,8 @@ def rtx3060_1080ti_prefs(cards: tuple | None = None) -> dict:
     """Préférences sûres et mesurables pour le duo 3060 12 Go / 1080 Ti.
 
     Ampere exécute diffusion, encodeur et VAE (tensor cores, Flash Attention).
-    Pascal garde le LLM d'amélioration de prompt et sert de réserve de poids à
-    les add-ons. Pas d'auto-fit/row split : la seconde carte est souvent sur un
+    Pascal garde l'outil Image → prompt. Pas de partage par lignes.
+    La seconde carte est souvent sur un
     port PCIe x4, donc les échanges à chaque matmul peuvent coûter plus qu'ils
     ne rapportent.
 
@@ -747,6 +755,8 @@ def rtx3060_1080ti_prefs(cards: tuple | None = None) -> dict:
         "params_backend": "diffusion=cuda0,vae=cuda0,te=cpu",
         "auto_fit": False,
         "split_mode": "layer",
+        "max_vram": "auto",
+        "stream_layers": False,
         "quant": "Q5_K_M",
         "enc_quant": "Q8_0",
         "cache_mode": "",

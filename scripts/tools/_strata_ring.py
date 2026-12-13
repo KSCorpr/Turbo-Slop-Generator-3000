@@ -1,4 +1,4 @@
-"""Zero-stall 2-slot contiguous pinned ring-buffer streamer for PyTorch DiT models.
+"""Two-slot contiguous pinned ring-buffer streamer for PyTorch DiT models.
 
 Adapted from ComfyUI-StrataRing (https://github.com/alexeyvolkoff/ComfyUI-StrataRing,
 Apache-2.0, inspired by Niko1221/Strata) for standalone Diffusers / PyTorch runners
@@ -70,6 +70,23 @@ def _set_nested_tensor(
             setattr(parent, leaf, nn.Parameter(new_tensor, requires_grad=False))
     else:
         parent._buffers[leaf] = new_tensor
+
+
+def _empty_shell(block: nn.Module) -> nn.Module:
+    """Copy the structure once without duplicating a block's weight storage."""
+    memo = {id(p): nn.Parameter(torch.empty(0, dtype=p.dtype), requires_grad=False)
+            for p in block.parameters()}
+    memo.update({id(b): torch.empty(0, dtype=b.dtype) for b in block.buffers()})
+    return copy.deepcopy(block, memo)
+
+
+def _resident_count(n_layers, slab_bytes, free_bytes, headroom_bytes, cap_bytes=None):
+    """Fully resident models need no streaming slots. Otherwise reserve two."""
+    slots = max(0, free_bytes - headroom_bytes) // slab_bytes
+    cap = n_layers if cap_bytes is None else min(n_layers, cap_bytes // slab_bytes)
+    if slots >= n_layers and cap == n_layers:
+        return n_layers
+    return min(cap, max(0, slots - 2))
 
 
 def _compute_interleaved_resident_indices(n_layers: int, num_resident: int) -> set[int]:
@@ -204,28 +221,25 @@ class StrataRingModuleList(nn.Module):
 
         use_pin = bool(pin_memory) and self._device.type == "cuda" and torch.cuda.is_available()
 
-        # Pack each block into a 4 KB-aligned pinned host slab and immediately free
-        # the original unpinned tensors so host RAM peaks near 1x model size.
+        # Keep the original ModuleList valid until GPU setup succeeds. Its
+        # tensors become views into each packed slab, so a failed allocation
+        # can fall back to Diffusers without loading or duplicating the model.
+        blueprint = _empty_shell(orig_blocks[0])
+        object.__setattr__(self, "_blueprint_shell", blueprint)
+        self._slot_templates = [copy.deepcopy(blueprint), copy.deepcopy(blueprint)]
         t0 = time.perf_counter()
         self._host_slabs: list[torch.Tensor] = []
-        for idx in range(self._n_layers):
-            blk = orig_blocks[idx]
+        for blk in orig_blocks:
             p_map = dict(blk.named_parameters())
             b_map = dict(blk.named_buffers())
             slab = torch.empty(self.slab_bytes, dtype=torch.uint8, pin_memory=use_pin)
             for entry in self._entries:
                 src = p_map[entry.name].data if entry.is_param else b_map[entry.name]
                 _pack_entry_into_slab(slab, src, entry)
-                _set_nested_tensor(blk, entry.name, torch.empty(0, dtype=entry.dtype), is_param=entry.is_param)
+                _set_nested_tensor(blk, entry.name, _materialize_entry_view(slab, entry),
+                                   is_param=entry.is_param)
             self._host_slabs.append(slab)
-        self.pack_s: float = time.perf_counter() - t0
-
-        self._slot_templates: list[nn.Module] = [orig_blocks[0], orig_blocks[1]]
-        self._blueprint_shell: nn.Module = copy.deepcopy(self._slot_templates[0])
-
-        for idx in range(self._n_layers - 1, -1, -1):
-            del orig_blocks[idx]
-        gc.collect()
+        self.pack_s = time.perf_counter() - t0
 
         self._gpu_ready: bool = False
         self._dev_slabs: list[torch.Tensor] = []
@@ -301,30 +315,18 @@ class StrataRingModuleList(nn.Module):
 
         is_cuda = self._device.type == "cuda"
         target_resident = 0
-        if is_cuda and cache_vram_gb < 0.0:
+        if is_cuda and cache_vram_gb != 0:
             free_bytes, _ = torch.cuda.mem_get_info(self._device)
             cached_unused = max(
                 0,
                 torch.cuda.memory_reserved(self._device) - torch.cuda.memory_allocated(self._device),
             )
-            effective_free = free_bytes + cached_unused + self.active_vram_bytes
-            base_needed = 2 * self.slab_bytes + int(vram_headroom_gb * (1024 ** 3))
-            spare = max(0, effective_free - base_needed)
-            target_resident = min(self._n_layers, int(spare // self.slab_bytes))
-            if target_resident == self._n_layers - 1:
-                if effective_free >= self._n_layers * self.slab_bytes + int(vram_headroom_gb * (1024 ** 3)):
-                    target_resident = self._n_layers
-        elif is_cuda and cache_vram_gb > 0.0:
-            budget_bytes = int(cache_vram_gb * (1024 ** 3))
-            free_bytes, _ = torch.cuda.mem_get_info(self._device)
-            cached_unused = max(
-                0,
-                torch.cuda.memory_reserved(self._device) - torch.cuda.memory_allocated(self._device),
+            target_resident = _resident_count(
+                self._n_layers, self.slab_bytes,
+                free_bytes + cached_unused + self.active_vram_bytes,
+                int(max(0, vram_headroom_gb) * (1024 ** 3)),
+                int(cache_vram_gb * (1024 ** 3)) if cache_vram_gb > 0 else None,
             )
-            effective_free = free_bytes + cached_unused + self.active_vram_bytes
-            safety_headroom = int(max(1.5, min(vram_headroom_gb, 3.0)) * (1024 ** 3))
-            max_safe_spare = max(0, effective_free - (2 * self.slab_bytes + safety_headroom))
-            target_resident = min(self._n_layers, int(min(budget_bytes, max_safe_spare) // self.slab_bytes))
 
         if self._gpu_ready and len(self._resident_indices) == target_resident:
             return target_resident
@@ -347,11 +349,15 @@ class StrataRingModuleList(nn.Module):
         self._resident_blocks = {}
         for idx in sorted(self._resident_indices):
             r_slab = torch.empty(self.slab_bytes, dtype=torch.uint8, device=self._device)
-            r_slab.copy_(self._host_slabs[idx], non_blocking=False)
+            # Same stream as the first forward. One stream fence suffices
+            # even if inference later uses a different compute stream.
+            r_slab.copy_(self._host_slabs[idx], non_blocking=is_cuda)
             self._resident_slabs[idx] = r_slab
             self._resident_blocks[idx] = self._clone_shell_for_slab(r_slab)
 
         if is_cuda:
+            if self._resident_slabs:
+                torch.cuda.current_stream(self._device).synchronize()
             self._dma_stream = torch.cuda.Stream(device=self._device)
             self._dma_done = [torch.cuda.Event() for _ in range(max(n_slots, 1))]
             self._comp_done = [torch.cuda.Event() for _ in range(max(n_slots, 1))]
@@ -367,7 +373,7 @@ class StrataRingModuleList(nn.Module):
 
     def release_gpu(self) -> None:
         """Free GPU VRAM slabs while keeping pinned host slabs warm in CPU RAM."""
-        if not self._gpu_ready:
+        if not self._gpu_ready and not self._dev_slabs and not self._resident_slabs:
             return
         if self._device.type == "cuda":
             try:
@@ -461,7 +467,8 @@ class StrataRingModuleList(nn.Module):
             compute_stream.wait_event(self._dma_done[cur])
 
         next_idx = self._stream_order[(k + 1) % m]
-        self._enqueue_prefetch(nxt, next_idx)
+        if self._slot_loaded_idx[nxt] != next_idx:
+            self._enqueue_prefetch(nxt, next_idx)
 
         out = self._exec_streamed(cur, args, kwargs)
         if k == m - 1:

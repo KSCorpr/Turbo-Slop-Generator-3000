@@ -123,21 +123,19 @@ def install_describe_stream():
 def _gen_gpu_index() -> int | None:
     """GPU de GÉNÉRATION d'images (Flux/Krea, depth/bg/SAM).
     Jamais le GPU secondaire dédié au texte."""
-    prefs = settings.load_prefs()
-    choice = settings.generation_gpu_index(prefs)
-    if choice is not None:
-        return choice
-    prof = hardware.auto_profile()
-    return prof.gpu.index if prof.gpu else None
+    return settings.generation_gpu_index(settings.load_prefs())
 
 
 def _text_gpu_index() -> int | None:
     """GPU pour Image → prompt. GPU secondaire si défini
     (ex. 1080 Ti), sinon le GPU de génération."""
     prefs = settings.load_prefs()
-    if prefs.get("text_gpu_index") is not None:
-        return prefs["text_gpu_index"]
-    return _gen_gpu_index()
+    index = prefs.get("text_gpu_index")
+    if index is not None:
+        cards = hardware.detect_gpus()
+        if not cards or any(g.index == index for g in cards):
+            return index
+    return settings.generation_gpu_index(prefs)
 
 
 def _to_src(image: Image.Image | str | Path, prefix: str) -> Path:

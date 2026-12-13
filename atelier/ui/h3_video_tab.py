@@ -191,12 +191,13 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                     )
                     attn_budget = gr.Dropdown(
                         [
+                            ("Auto (free VRAM, resolution and clip length)", 0.0),
                             ("0.25 GiB (safest for 11-12 GB / long clips)", 0.25),
                             ("0.5 GiB (recommended for 2080 Ti / 3060)", 0.5),
                             ("1.0 GiB (faster · more VRAM)", 1.0),
                             ("2.0 GiB (sd.cpp default · 16+ GB)", 2.0),
                         ],
-                        value=0.5,
+                        value=0.0,
                         label="Attention chunk budget",
                         scale=2,
                     )
@@ -437,7 +438,7 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                         init_image=init_p,
                         end_image=end_p,
                         ref_images=refs_p or None,
-                        attn_chunk_budget=float(chunk_v),
+                        attn_chunk_budget=float(chunk_v) or None,
                         temporal_tiling=bool(temp_tile),
                         hires_enable=bool(hires_on),
                         hires_width=int(hw_s),

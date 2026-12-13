@@ -1,14 +1,9 @@
 """MiniMax H3 Video & HyperFlow H3 Flash runner using native sd-cli (`--mode vid_gen`).
 
-Tuned for 11-12 GB NVIDIA GPUs paired with 64 GB system RAM (e.g. RTX 2080 Ti
-11 GB, or RTX 3060 12 GB + GTX 1080):
-- Automatically selects the main RTX GPU via `settings.generation_gpu_index`
-  (never falling back to FP16-slow Pascal cards for primary diffusion compute).
-- Uses `--auto-fit on` (or `--offload-to-cpu` + `--stream-layers` fallback)
-  so large weights stream cleanly from 64 GB RAM without VRAM OOM.
-- Enforces `--diffusion-fa`, `--vae-tiling`, `--temporal-tiling`, `--rng cpu`,
-  and `--model-args minimax_h3_attn_chunk_budget=<GiB>` to cap peak attention
-  activation memory inside 11-12 GB VRAM.
+Keep sd.cpp on the chosen card and budget attention for 11–12 GiB devices,
+including the peak size of the second video pass. Large models still need
+substantial system RAM. A CUDA memory error allows one smaller allocation
+attempt with the same seed, input media, frame count and resolution.
 """
 from __future__ import annotations
 
@@ -20,7 +15,7 @@ from pathlib import Path
 from typing import Callable
 
 from .. import h3_video as catalog
-from .. import hardware, settings
+from .. import hardware, sage_attention, settings
 from . import generate as gen_engine
 from . import sdcpp, video
 
@@ -77,15 +72,19 @@ def memory_plan(
     sd_cli: Path | None,
     prefs: dict,
     *,
-    attn_chunk_budget: float = 0.5,
+    attn_chunk_budget: float | None = None,
+    width: int = 864, height: int = 480, frames: int = 56,
 ) -> dict:
     """Build a safe VRAM/RAM placement plan for 11-12 GB GPUs + 64 GB RAM."""
     gpu_index = settings.generation_gpu_index(prefs)
-    gpus = hardware.detect_gpus()
-    selected = next((g for g in gpus if g.index == gpu_index), None)
-    if selected is None and gpus:
-        selected = hardware.auto_profile().gpu
-        gpu_index = selected.index if selected else None
+    selected = hardware.select_gpu(hardware.detect_gpus(), gpu_index)
+    free = hardware.free_vram_gb(gpu_index) if selected and not selected.is_apple else 0
+    # The existing 0.5 GiB preset is the baseline. Use smaller chunks on
+    # busy cards and long/HD clips. The dropdown can override this heuristic.
+    tight = bool(selected and (selected.vram_gb <= 12 or 0 < free < 10))
+    heavy = frames >= 90 or width * height >= 1216 * 672 or 0 < free < 9
+    if attn_chunk_budget is None:
+        attn_chunk_budget = 0.25 if tight and heavy else 0.5
 
     known = sdcpp.supported_options(sd_cli) if sd_cli else frozenset()
     use_auto_fit = "--auto-fit" in known
@@ -98,16 +97,19 @@ def memory_plan(
         "conv_direct_diffusion": False,
         "conv_direct_vae": False,
     }
-    max_vram = sdcpp.max_vram_arg("auto", spare_gib=1.2) if "--max-vram" in known else ""
+    cap = prefs.get("max_vram") if prefs.get("system_mode") == "manual" else None
+    spare = 1.5 if tight and heavy else 1.2
+    max_vram = sdcpp.max_vram_arg(cap or "auto", spare_gib=spare) if "--max-vram" in known else ""
     max_ram = sdcpp.max_ram_arg(prefs.get("max_ram") or "") if "--max-ram" in known else ""
     stream_layers = (not use_auto_fit) and ("--stream-layers" in known)
     budget_val = max(0.0, float(attn_chunk_budget))
     model_args = [f"minimax_h3_attn_chunk_budget={budget_val:g}"]
-    placement = (
-        f"sd.cpp auto-fit + RAM offload · attn chunk {budget_val:g} GiB · spatial+temporal VAE tiling"
-        if use_auto_fit
-        else f"CPU RAM offload + layer streaming · attn chunk {budget_val:g} GiB · spatial+temporal VAE tiling"
-    )
+    placement = "sd.cpp auto-fit" if use_auto_fit else "RAM offload"
+    if stream_layers:
+        placement += " + layer streaming"
+    if free:
+        placement += f" · {free:.1f} GiB free"
+    placement += f" · attention chunk {budget_val:g} GiB"
     return {
         "gpu_index": gpu_index,
         "gpu_name": selected.name if selected else "CPU",
@@ -118,8 +120,35 @@ def memory_plan(
         "max_ram": max_ram,
         "stream_layers": stream_layers,
         "model_args": model_args,
+        "chunk_gib": budget_val,
         "placement": placement,
     }
+
+
+def _run_video(sd_cli: Path, plan: dict, build: Callable[[dict], list[str]], log,
+               *, dgl: bool = False) -> None:
+    """Retry a VRAM failure once. Rebuild DGL with the same seed and media."""
+    gpu_index = plan["gpu_index"]
+    try:
+        sdcpp.run(build(plan), log=log, gpu_index=gpu_index, all_gpus=False)
+        return
+    except sdcpp.VramError:
+        known = sdcpp.supported_options(sd_cli)
+        retry = dict(plan)
+        if dgl or "--model-args" in known:
+            chunk = min(plan["chunk_gib"] or 0.125, 0.125)
+            retry["model_args"] = [f"minimax_h3_attn_chunk_budget={chunk:g}"]
+        if plan["max_vram"].startswith("-"):
+            retry["max_vram"] = sdcpp.retry_vram_arg(plan["max_vram"])
+        if retry == plan and "--disable-prefetch" not in known:
+            raise
+    if log:
+        log("MiniMax H3 video ran out of VRAM. Retrying once with reduced memory use "
+            "and the same seed, frame count and resolution.")
+    cmd = build(retry)
+    if "--disable-prefetch" in known:
+        cmd.append("--disable-prefetch")
+    sdcpp.run(cmd, log=log, gpu_index=gpu_index, all_gpus=False)
 
 
 def _check_engine(
@@ -312,7 +341,7 @@ def generate_video(
     init_image: Path | None = None,
     end_image: Path | None = None,
     ref_images: list[Path] | None = None,
-    attn_chunk_budget: float = 0.5,
+    attn_chunk_budget: float | None = None,
     temporal_tiling: bool = True,
     hires_enable: bool = False,
     hires_width: int = 1216,
@@ -394,12 +423,13 @@ def generate_video(
         s = random.randint(0, 2**31 - 1)
 
     prefs = settings.load_prefs()
-    plan = memory_plan(sd_cli, prefs, attn_chunk_budget=attn_chunk_budget)
-
-    gpus = hardware.detect_gpus()
-    sel_gpu = next((g for g in gpus if g.index == plan["gpu_index"]), None)
-    if sel_gpu is None:
-        sel_gpu = hardware.auto_profile().gpu
+    two_pass = hires_enable and not (use_pi_h3 or init_image or end_image)
+    plan = memory_plan(
+        sd_cli, prefs, attn_chunk_budget=attn_chunk_budget, frames=frames,
+        width=max(w, align_dimension(hires_width)) if two_pass else w,
+        height=max(h, align_dimension(hires_height)) if two_pass else h,
+    )
+    sel_gpu = hardware.select_gpu(hardware.detect_gpus(), plan["gpu_index"])
 
     linear_type = ""
     if int8_gguf_gemm:
@@ -411,15 +441,14 @@ def generate_video(
     known_opts = sdcpp.supported_options(sd_cli)
     eff_attn_type = ""
     if sol_attn:
-        from .. import sage_attention as _sage
-        if "--attn-type" in known_opts and _sage.gpu_supported(sel_gpu):
+        if sage_attention.sol_available(sd_cli, sel_gpu):
             eff_attn_type = "sol"
         elif log:
-            log("Sol-Attn skipped: requires NVIDIA Ampere+ (SM80+, RTX 30xx+) and sd.cpp with --attn-type (PR #2558+).")
-    elif bool(prefs.get("int8_attention")) and "--attn-type" in known_opts:
+            log("Sol-Attn skipped: requires an Ampere+ GPU and a compatible CUDA build.")
+    if not eff_attn_type and sage_attention.int8_requested(sd_cli, plan["gpu_index"], prefs, log):
         eff_attn_type = "int8"
-
-    eff_sage_attn = bool(prefs.get("sage_attention")) and not eff_attn_type
+    eff_sage_attn = not eff_attn_type and sage_attention.requested(
+        sd_cli, plan["gpu_index"], prefs, log)
     mode_tag = (
         "Ref2VA" if refs
         else "FL2VA" if (init_image and end_image)
@@ -436,7 +465,7 @@ def generate_video(
         out_path = sdcpp.unique_output("h3-video-pih3", "avi")
         if hires_enable and log:
             log("Note: 2-stage latent hires is skipped when using pi-H3 1.5 adapters.")
-        script_text = build_pi_h3_dgl_script(
+        script_args = dict(
             model_path=files["diffusion"],
             adapter_path=adapter_path,
             text_path=files["encoder"],
@@ -451,7 +480,6 @@ def generate_video(
             raw_sigmas=raw_sigmas,
             init_image=Path(init_image) if init_image else None,
             end_image=Path(end_image) if end_image else None,
-            model_args=plan["model_args"][0] if plan["model_args"] else "",
             linear_type=linear_type,
             sage_attn=eff_sage_attn,
             attn_type=eff_attn_type,
@@ -459,26 +487,21 @@ def generate_video(
         )
         with tempfile.TemporaryDirectory(prefix="pih3-dgl-", dir=str(settings.TMP_DIR)) as tmp:
             script_path = Path(tmp) / "pi_h3_run.dgl"
-            script_path.write_text(script_text, encoding="utf-8")
-            cmd = sdcpp.build_dgl_cmd(
-                sd_cli,
-                script_path,
-                auto_fit=plan["auto_fit"],
-                max_vram=plan["max_vram"],
-                max_ram=plan["max_ram"],
-            )
+
+            def build_dgl(attempt):
+                script = build_pi_h3_dgl_script(**script_args, model_args=attempt["model_args"][0])
+                script_path.write_text(script, encoding="utf-8")
+                return sdcpp.build_dgl_cmd(
+                    sd_cli, script_path, auto_fit=attempt["auto_fit"],
+                    max_vram=attempt["max_vram"], max_ram=attempt["max_ram"])
+
             if log:
                 log(f"MiniMax H3 Video [{mode_tag}] (pi-H3 1.5 · {pi_steps} steps): {diff_entry.label} + {adapter_entry.label}")
                 extra_opt = " · INT8 DiT GEMM (i8)" if linear_type else ""
                 attn_opt = f" · attn={eff_attn_type}" if eff_attn_type else ""
                 log(f"GPU: {plan['gpu_name']} ({plan['vram_gb']:.0f} GB) · {plan['placement']}{extra_opt}{attn_opt}")
                 log(f"Canvas: {w}×{h} · {frames} frames @ {FPS} fps (~{frames / FPS:.1f} s) · Seed: {s}")
-            sdcpp.run(
-                cmd,
-                log=log,
-                gpu_index=plan["gpu_index"],
-                all_gpus=plan["auto_fit"],
-            )
+            _run_video(sd_cli, plan, build_dgl, log, dgl=True)
         if not out_path.is_file():
             candidates = sorted(out_path.parent.glob(f"{out_path.stem}.*"))
             media = [p for p in candidates if p.suffix.lower() in {".avi", ".mp4", ".webm", ".mov"}]
@@ -586,7 +609,11 @@ def generate_video(
     # Official sd-cli builds do not link FFmpeg; write AVI natively (video + stereo PCM)
     # and transcode locally to browser-playable H.264 + AAC MP4 via imageio-ffmpeg.
     out_path = sdcpp.unique_output("h3-video", "avi")
-    cmd = sdcpp.build_vid_gen_cmd(sd_cli, req, out_path)
+
+    def build_video(attempt):
+        req.model_args = attempt["model_args"]
+        req.max_vram = attempt["max_vram"]
+        return sdcpp.build_vid_gen_cmd(sd_cli, req, out_path)
 
     if log:
         log(f"MiniMax H3 Video [{mode_tag}]: {diff_entry.label}")
@@ -597,12 +624,7 @@ def generate_video(
             up_label = upscaler_entry.label if upscaler_entry else "Latent (bicubic)"
             log(f"2-stage latent hires ({up_label}): {w}×{h} → {hires_params.target_width}×{hires_params.target_height} ({hires_params.steps} steps)")
 
-    sdcpp.run(
-        cmd,
-        log=log,
-        gpu_index=plan["gpu_index"],
-        all_gpus=plan["auto_fit"],
-    )
+    _run_video(sd_cli, plan, build_video, log)
 
     if not out_path.is_file():
         # sd-cli sometimes writes `<stem>.avi` or `<stem>.mp4` depending on build

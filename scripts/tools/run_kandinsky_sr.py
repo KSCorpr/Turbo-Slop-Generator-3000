@@ -37,6 +37,9 @@ def _resolve_memory_mode(torch, requested: str) -> str:
     if not torch.cuda.is_available():
         return "gpu"
     total_gib = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+    if hasattr(torch.cuda, "mem_get_info"):
+        free_bytes, _ = torch.cuda.mem_get_info(0)
+        total_gib = min(total_gib, free_bytes / (1024 ** 3))
     # 5B transformer is ~10.25 GB: stream transformer blocks on <=14 GB GPUs
     # (RTX 2080 Ti / 3060), stage whole modules on 15-20 GB, keep resident on >=21 GB.
     if total_gib <= 14.5:
@@ -44,6 +47,28 @@ def _resolve_memory_mode(torch, requested: str) -> str:
     if total_gib < 21.0:
         return "model"
     return "gpu"
+
+
+def _batch_plan(jobs, scale, tile_size, free_gib=0):
+    """Reserve the largest padded canvas and choose the number of tiles per pass.
+
+    The pipeline holds RGB and blend weights in FP32 on the GPU (16 B/px).
+    Normalization can briefly double this after tile inference finishes.
+    """
+    pixels = 0
+    for job in jobs:
+        with Image.open(job["input"]) as source:
+            w, h = source.size
+        pixels = max(pixels, max(tile_size, w * scale) * max(tile_size, h * scale))
+    canvas_gib = pixels * 16 / (1024 ** 3)
+    headroom = max(3.0 + canvas_gib, 0.5 + 2 * canvas_gib)
+    # Two tiles share a streamed transformer pass. Slice VAE batches to
+    # avoid doubling the largest 1024px encode/decode activations on Turing.
+    # Leave at least 4 GiB for streamed and resident blocks after the reserve.
+    if (pixels > tile_size ** 2 and tile_size == 1024 and free_gib >= 9
+            and free_gib >= headroom + 4.75):
+        return headroom + 0.75, 2
+    return headroom, 1
 
 
 def _try_attach_strata_ring(
@@ -63,22 +88,30 @@ def _try_attach_strata_ring(
     tools_dir = str(Path(__file__).resolve().parent)
     if tools_dir not in sys.path:
         sys.path.insert(0, tools_dir)
-    from _strata_ring import StrataRingModuleList, inspect_homogeneous_module_list
+    from _strata_ring import StrataRingModuleList
 
-    if inspect_homogeneous_module_list(blocks, min_blocks=2, min_total_bytes=0) is None:
-        return None
-    ring = StrataRingModuleList(blocks, device=cuda_dev, enable_timing=True)
+    # Timing creates per-block CUDA events for every tile in the batch.
+    # Keep production runs allocation-free on this path.
+    ring = StrataRingModuleList(blocks, device=cuda_dev, enable_timing=False)
     transformer.visual_transformer_blocks = ring
-    # Move only the small head/tail modules (visual_embeddings, out_layer, time_embed_table)
-    # and the VAE to CUDA before sizing the interleaved VRAM cache.
-    transformer.to(cuda_dev)
-    if hasattr(pipe, "vae"):
-        pipe.vae.to(cuda_dev)
-    resident = ring.ensure_gpu_ready(
-        device=cuda_dev,
-        cache_vram_gb=0.0 if pure else -1.0,
-        vram_headroom_gb=vram_headroom_gb,
-    )
+    try:
+        # Only the small head/tail modules and VAE move before cache sizing.
+        transformer.to(cuda_dev)
+        if hasattr(pipe, "vae"):
+            pipe.vae.to(cuda_dev)
+        resident = ring.ensure_gpu_ready(
+            device=cuda_dev,
+            cache_vram_gb=0.0 if pure else -1.0,
+            vram_headroom_gb=vram_headroom_gb,
+        )
+    except Exception:
+        # Restore a usable, complete pipeline before attaching Diffusers hooks.
+        transformer.visual_transformer_blocks = blocks
+        ring.release_gpu()
+        transformer.to("cpu")
+        if hasattr(pipe, "vae"):
+            pipe.vae.to("cpu")
+        raise
     pipe._strata_ring = ring
     kind = "strata_pure" if pure else "strata_hybrid"
     print(
@@ -90,7 +123,8 @@ def _try_attach_strata_ring(
     return f"{kind}({resident}/{len(ring)})"
 
 
-def _configure_memory(pipe, torch, mem_mode: str, device: str, dtype) -> str:
+def _configure_memory(pipe, torch, mem_mode: str, device: str, dtype, *,
+                      automatic: bool = False, headroom_gib: float = 3.0) -> str:
     if device != "cuda":
         pipe.to("cpu")
         return "cpu"
@@ -100,13 +134,14 @@ def _configure_memory(pipe, torch, mem_mode: str, device: str, dtype) -> str:
         pipe.vae.to(dtype=torch.float32)
 
     cuda_dev = torch.device("cuda")
-    if mem_mode in ("strata", "strata_pure", "sequential", "model"):
+    if mem_mode in ("strata", "strata_pure") or (automatic and mem_mode != "gpu"):
         try:
             attached = _try_attach_strata_ring(
                 pipe,
                 torch,
                 cuda_dev,
                 pure=(mem_mode == "strata_pure"),
+                vram_headroom_gb=headroom_gib,
             )
             if attached is not None:
                 return attached
@@ -160,7 +195,8 @@ def _probe(addon_root: Path) -> None:
               f"diffusers={diffusers.__version__})", flush=True)
 
 
-def _upscale_one(pipe, orig_infer, tile_positions, input_path, output_path, args, label: str = "") -> None:
+def _upscale_one(pipe, orig_infer, tile_positions, input_path, output_path, args,
+                 label: str = "", tile_batch_size: int = 1) -> None:
     with Image.open(input_path) as raw:
         raw = ImageOps.exif_transpose(raw)
         has_alpha = raw.mode in ("RGBA", "LA") or (raw.mode == "P" and "transparency" in raw.info)
@@ -175,7 +211,7 @@ def _upscale_one(pipe, orig_infer, tile_positions, input_path, output_path, args
     total_tiles = n_rows * n_cols
     print(
         f"{label}Upscaling {total_tiles} tile(s) ({n_cols} × {n_rows}, tile={tile_size}px, "
-        f"overlap={args.overlap:.2f})…",
+        f"overlap={args.overlap:.2f}, tiles per pass={min(tile_batch_size, total_tiles)})…",
         flush=True,
     )
 
@@ -204,7 +240,7 @@ def _upscale_one(pipe, orig_infer, tile_positions, input_path, output_path, args
             upscale_factor=args.upscale,
             creativity=args.creativity,
             overlap=args.overlap,
-            tile_batch_size=1,
+            tile_batch_size=min(tile_batch_size, total_tiles),
         ).images[0]
     finally:
         if callable(orig_infer):
@@ -241,6 +277,23 @@ def _load_jobs(args, parser: argparse.ArgumentParser) -> list[dict[str, str]]:
     if not args.input or not args.output:
         parser.error("--input and --output (or --batch-manifest) are required unless --probe is set.")
     return [{"input": args.input, "output": args.output, "name": Path(args.input).name}]
+
+
+def _run_job(torch, ring, upscale, tile_batch_size=1):
+    """Retry only this image and keep the smaller batch for subsequent images."""
+    try:
+        upscale(tile_batch_size)
+        return tile_batch_size
+    except torch.cuda.OutOfMemoryError:
+        if ring is None or (not ring.num_resident_blocks and tile_batch_size == 1):
+            raise
+    # Leave the exception handler before releasing memory. The traceback
+    # holds tensors from the failed forward until it goes out of scope.
+    print("VRAM exhausted. Retrying this image with one tile and two streaming slots.", flush=True)
+    ring.release_gpu()
+    ring.ensure_gpu_ready(cache_vram_gb=0.0)
+    upscale(1)
+    return 1
 
 
 def main(argv=None) -> None:
@@ -295,32 +348,40 @@ def main(argv=None) -> None:
             torch_dtype=dtype,
             local_files_only=True,
         )
-    active_mem = _configure_memory(pipe, torch, mem_mode, device, dtype)
+    headroom, tile_batch_size = 3.0, 1
+    if device == "cuda" and mem_mode != "gpu":
+        free_gib = 0
+        if (args.memory_mode == "auto" and dtype in (torch.float16, torch.bfloat16)
+                and callable(getattr(pipe.vae, "enable_slicing", None))):
+            free_gib = torch.cuda.mem_get_info(0)[0] / (1024 ** 3)
+        headroom, tile_batch_size = _batch_plan(
+            jobs, args.upscale, int(getattr(pipe.config, "tile_size", 1024)), free_gib)
+    active_mem = _configure_memory(pipe, torch, mem_mode, device, dtype,
+                                   automatic=args.memory_mode == "auto", headroom_gib=headroom)
     print(f"Pipeline ready in {time.monotonic() - t0:.1f}s (offload={active_mem}).", flush=True)
 
     orig_infer = getattr(pipe, "_infer_tiles", None)
     t_batch = time.monotonic()
     total = len(jobs)
     ring = getattr(pipe, "_strata_ring", None)
+    if ring is None:
+        tile_batch_size = 1
+    elif tile_batch_size > 1:
+        pipe.vae.enable_slicing()
     try:
         for idx, job in enumerate(jobs, 1):
             label = f"[{idx}/{total}] {job['name']}: " if total > 1 else ""
-            _upscale_one(pipe, orig_infer, tile_positions, job["input"], job["output"], args, label=label)
-            if total > 1 and device == "cuda" and hasattr(torch.cuda, "empty_cache"):
-                torch.cuda.empty_cache()
+            with torch.inference_mode():
+                tile_batch_size = _run_job(torch, ring, lambda count: _upscale_one(
+                    pipe, orig_infer, tile_positions, job["input"], job["output"], args,
+                    label=label, tile_batch_size=count), tile_batch_size)
 
         wall_s = time.monotonic() - t_batch
         if ring is not None:
             stats = ring.get_stats(wall_s)
-            dma_note = (
-                f", {stats['hidden_dma_pct']}% PCIe DMA hidden "
-                f"(DMA {stats['avg_dma_ms']} ms vs compute {stats['avg_compute_ms']} ms)"
-                if "hidden_dma_pct" in stats
-                else ""
-            )
             print(
                 f"StrataRing stats: {stats['resident_blocks']}/{stats['num_layers']} resident, "
-                f"ring VRAM {stats['ring_vram_mb']} MB{dma_note}.",
+                f"ring VRAM {stats['ring_vram_mb']} MB.",
                 flush=True,
             )
         if total > 1:

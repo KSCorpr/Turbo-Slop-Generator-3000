@@ -122,7 +122,7 @@ class CompatibilityTests(unittest.TestCase):
     def test_probe_cli_without_torch_reports_failure_instead_of_crashing(self):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "contrôle…é.json"
-            subprocess.run([sys.executable, "-S", acceleration.__file__, "--output", str(output)],
+            subprocess.run([sys.executable, "-I", "-S", acceleration.__file__, "--output", str(output)],
                            check=True, timeout=30, env=settings.child_env())
             report = json.loads(output.read_text(encoding="utf-8"))
             self.assertIn("torch", report["error"])
@@ -235,6 +235,7 @@ class InstallerTests(unittest.TestCase):
         job = LocalJob()
         prefs = {"system_mode": "auto", "auto_gpu_index": 1, "gpu_index": 0}
         with patch.object(settings, "load_prefs", return_value=prefs), \
+             patch("atelier.hardware.detect_gpus", return_value=()), \
              patch.object(job, "run") as run:
             media_tabs.install_action("seedvr2", job, print, optimizations=True)
         self.assertIn("--optimizations", run.call_args.args[0])
@@ -273,6 +274,7 @@ class RuntimeTests(unittest.TestCase):
         self.stack.enter_context(patch.object(settings, "TMP_DIR", self.root))
         self.stack.enter_context(patch.object(seedvr2.sdcpp, "unique_output", return_value=self.output))
         self.stack.enter_context(patch.object(settings, "load_prefs", return_value={"gpu_index": 1}))
+        self.stack.enter_context(patch("atelier.hardware.detect_gpus", return_value=()))
 
     def test_probe_and_inference_use_the_same_gpu_and_verified_backend_argument(self):
         compiler = self.root / ".venv" / "Lib" / "site-packages" / "triton" / "runtime" / "tcc" / "tcc.exe"
