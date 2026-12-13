@@ -29,12 +29,10 @@ from PIL import Image, ImageDraw
 from playwright.sync_api import expect, sync_playwright
 
 import app
-from atelier import registry, settings
+from atelier import hardware, registry, settings
 from atelier.engine import generate as engine
 from atelier.engine import seedvr2
-from atelier.engine import image_splats as splat_engine
 from atelier.ui import media_tabs
-from tests.test_image_splats import write_ply
 
 
 def main():
@@ -46,7 +44,6 @@ def main():
     h3_edits = []
     seed_calls = []
     seed_installs = []
-    splat_calls = []
     cancelled = threading.Event()
     interrupted = threading.Event()
     engine_started = threading.Event()
@@ -75,6 +72,13 @@ def main():
 
         def generate(**kwargs):
             nonlocal active, peak
+            if kwargs["model_id"] == "flux2-klein-4b" and kwargs["batch_count"] == 4:
+                variants = []
+                for i in range(4):
+                    path = settings.OUTPUT_DIR / f"study-{i}.png"
+                    Image.new("RGB", (512, 288), (i * 65, 100, 140)).save(path)
+                    variants.append(path)
+                return variants
             cancelled.clear()
             active += 1
             peak = max(peak, active)
@@ -128,22 +132,6 @@ def main():
 
         stack.enter_context(patch.object(engine, "generate", generate))
         stack.enter_context(patch.object(engine, "cancel", cancel))
-        def generate_splats(source, backend, count, steps, cfg, shift, mode, seed, log):
-            if not source:
-                raise ValueError("Import an image first.")
-            splat_engine.validate_controls(backend, count, steps, cfg, shift, mode, seed)
-            splat_calls.append((backend, count, steps, mode))
-            folder = settings.OUTPUT_DIR / ("splat-simulated-" + str(len(splat_calls)))
-            folder.mkdir()
-            write_ply(folder / "object.ply", int(count))
-            sample.save(folder / "input.png")
-            (folder / "request.json").write_text(json.dumps({"backend":backend}))
-            if backend == "triposplat":
-                (folder / "object.splat").write_bytes(b"fixture" * 32)
-            else:
-                (folder / "camera.json").write_text('{}')
-            return folder / "object.ply"
-        stack.enter_context(patch.object(splat_engine, "generate", generate_splats))
         stack.enter_context(patch.object(seedvr2, "restore", restore_seed))
         def install_seed(name, job, log, quant=None, *, optimizations=False, precision=None):
             seed_installs.append((name, optimizations, precision))
@@ -169,22 +157,41 @@ def main():
                 started = time.perf_counter()
                 page.goto(f"http://127.0.0.1:{port}/?__theme=light", wait_until="domcontentloaded")
                 expect(page.get_by_role("tab", name="Images", exact=True)).to_be_visible()
+                expect(page.locator("#studio-brief textarea")).to_be_visible()
+                page.screenshot(path=str(screenshots / "studio-artist.png"))
+                page.locator("#studio-task").get_by_text("Video", exact=True).click()
+                expect(page.locator("#studio-motion textarea")).to_be_visible()
+                expect(page.locator("#studio-install")).to_contain_text("FastWan")
+                page.screenshot(path=str(screenshots / "studio-motion.png"))
+                page.get_by_role("tab", name="Images", exact=True).click()
                 prompt = page.locator(".studio-prompt textarea:visible")
                 expect(prompt).to_be_visible()
                 ready_seconds = time.perf_counter() - started
                 # Exercise every experimental choice through the real dropdown:
                 # the explanation must track the selected preset, including Qwen.
                 model_tabs = {
-                    "flux2-klein-9b": "Flux.2 Klein",
+                    "flux2-klein-9b": "Flux.2 Klein", "flux2-klein-4b": "Flux.2 Klein 4B",
+                    "ideogram-4.6-dev": "Ideogram 4.6 Dev",
                     "qwen-image-2.1-turbo": "Qwen Image 2.1 Turbo", "moss-image-sft": "MOSS-Image SFT",
                     "moss-image-kromoss": "Kromoss", "moss-image-juggernaut-turbo": "Juggernaut Moss Turbo",
                     "minimax-h3-image": "MiniMax H3 Image",
-                    "fibo2-dev": "Fibo 2.0 Dev", "fibo2-edit-turbo": "Fibo 2.0 Edit Turbo",
                     "krea2-turbo": "Krea 2 Turbo", "krea2-realism": "Krea 2 Realism",
                 }
+                def open_tab(title, nav="model-nav"):
+                    # Narrow screens move trailing tabs into Gradio's overflow menu.
+                    tab = page.get_by_role("tab", name=title, exact=True)
+                    if tab.count() or not page.locator(f"#{nav} .overflow-menu > button").first.is_visible():
+                        tab.click()
+                    else:
+                        menu = page.locator(f"#{nav} .overflow-menu").first
+                        menu.locator("button").first.click()
+                        menu.get_by_text(title, exact=True).click()
+
                 preset_checks = 0
                 for model in registry.load_base_models({}):
-                    page.get_by_role("tab", name=model_tabs[model.id], exact=True).click()
+                    if model.id in ("fibo2-dev", "fibo2-edit-turbo"):
+                        continue  # These serve Vintage Restore, outside Images.
+                    open_tab(model_tabs[model.id])
                     picker = page.locator(f'[id="{model.id}-sampling-preset"] input')
                     note = page.locator(f'[id="{model.id}-sampling-preset"]')
                     for preset in model.presets:
@@ -204,7 +211,7 @@ def main():
                 # Optional media workspaces must mount correctly and report
                 # missing inputs without launching installers or GPU engines.
                 page.get_by_role("tab", name="Tools & 3D", exact=True).click()
-                page.get_by_role("tab", name="SeedVR2 upscale", exact=True).click()
+                open_tab("SeedVR2 upscale", "tool-nav")
                 expect(page.get_by_role("button", name="Install / repair SeedVR2", exact=True)).to_be_visible()
                 expect(page.locator("#seedvr2-attention")).not_to_be_visible()
                 expect(page.get_by_role("button", name="Install optimizations", exact=True)).not_to_be_visible()
@@ -248,18 +255,12 @@ def main():
                 assert seed_calls[0]["model"] == "3b-w4a8", seed_calls
                 page.screenshot(path=str(screenshots / "studio-seedvr2.png"))
 
-                page.get_by_role("tab", name="Capture → splats", exact=True).click()
-                page.get_by_role("button", name="Reconstruct", exact=True).click()
-                expect(page.get_by_text("Failed: Import either photographs or one video, then clear the other input.", exact=True)).to_be_visible()
-                page.get_by_role("button", name="Refresh saved captures", exact=True).click()
-                page.screenshot(path=str(screenshots / "studio-capture.png"))
-
                 assert page.get_by_role("tab", name="Video", exact=True).count() == 0
                 page.get_by_role("tab", name="System", exact=True).click()
                 page.get_by_role("tab", name="Storage & help", exact=True).click()
                 expect(page.get_by_role("button", name="Convert AVI to MP4", exact=True)).to_be_visible()
                 page.get_by_role("tab", name="Images", exact=True).click()
-                page.get_by_role("tab", name="Krea 2 Turbo", exact=True).click()
+                open_tab("Krea 2 Turbo")
                 page.get_by_role("button", name="Manage weights", exact=True).click()
                 expect(page.get_by_role("tab", name="Models", exact=True)).to_have_attribute("aria-selected", "true")
                 expect(page.locator("#catalog-image-card")).to_contain_text("Krea 2 Turbo")
@@ -268,8 +269,8 @@ def main():
                 expect(page.get_by_text("No packages match your search.", exact=True)).to_be_visible()
                 search = page.get_by_role("textbox", name="Search packages")
                 search.press("Control+A")
-                search.press_sequentially("TripoSplat", delay=35)
-                expect(page.locator("#catalog-tool-card")).to_contain_text("TripoSplat")
+                search.press_sequentially("FastWan", delay=35)
+                expect(page.locator("#catalog-tool-card")).to_contain_text("FastWan")
                 page.screenshot(path=str(screenshots / "studio-models.png"))
                 page.get_by_role("tab", name="Images", exact=True).click()
                 page.get_by_role("tab", name="Flux.2 Klein", exact=True).click()
@@ -286,9 +287,9 @@ def main():
                 assert not list(settings.TMP_DIR.glob("preview_*.png"))
 
                 # Programmatic hand-offs must work without a manual tab click.
-                page.get_by_role("button", name="🖼️ Send the selection to Outpaint", exact=True).click()
+                page.get_by_role("button", name=re.compile("Send the selection to Image")).click()
                 expect(page.get_by_role("tab", name="Tools & 3D", exact=True)).to_have_attribute("aria-selected", "true")
-                expect(page.get_by_role("tab", name=re.compile("Outpaint"))).to_have_attribute("aria-selected", "true")
+                expect(page.get_by_role("tab", name=re.compile("Image → 3D"))).to_have_attribute("aria-selected", "true")
                 expect(page.locator("img:visible").first).to_be_visible()
 
                 page.get_by_role("tab", name="Gallery", exact=True).click()
@@ -317,7 +318,7 @@ def main():
 
                 # All model workspaces still exist and use the new navigation.
                 for title in ("Qwen Image 2.1 Turbo", "Krea 2 Turbo", "MOSS-Image SFT", "Flux.2 Klein"):
-                    page.get_by_role("tab", name=title, exact=True).click()
+                    open_tab(title)
                     expect(prompt).to_be_visible()
 
                 # Stop executes outside the inference queue.
@@ -340,37 +341,13 @@ def main():
                     expect(page.get_by_role("tab", name=title, exact=True)).to_have_attribute("aria-selected", "true")
 
                 page.goto(f"http://127.0.0.1:{port}/?__theme=dark", wait_until="domcontentloaded")
-                expect(prompt).to_be_visible()
+                expect(page.locator("#studio-brief textarea")).to_be_visible()
                 page.screenshot(path=str(screenshots / "studio-dark.png"))
                 page.set_viewport_size({"width": 390, "height": 844})
                 page.wait_for_function("document.documentElement.scrollWidth <= window.innerWidth + 1")
                 assert page.locator("#studio-nav").bounding_box()["width"] >= 350
                 page.screenshot(path=str(screenshots / "studio-mobile.png"))
-                # A fresh browser page keeps the GPU-heavy 3D journey separate
-                # from the long image/video history journey above.
-                page.close()
-                page = browser.new_page(viewport={"width": 1440, "height": 1000})
-                page.on("pageerror", record_error)
-                page.goto(f"http://127.0.0.1:{port}/?__theme=light", wait_until="domcontentloaded")
-                page.get_by_role("tab", name="Tools & 3D", exact=True).click()
-                page.get_by_role("tab", name="Image → splats", exact=True).click()
-                page.get_by_role("button", name="Generate splats", exact=True).click()
-                expect(page.locator("#image-splats-status")).to_contain_text("Import an image first")
-                splat_source = folder / "objet_é_日本.png"
-                sample.save(splat_source)
-                page.locator("#image-splats-source input[type=file]").set_input_files(str(splat_source))
-                expect(page.locator("#image-splats-source img")).to_be_visible()
-                page.locator("#image-splats-count input").click()
-                page.get_by_role("option", name="32,768", exact=True).click()
-                page.get_by_role("button", name="Generate splats", exact=True).click()
-                expect(page.locator("#image-splats-status")).to_contain_text("Completed.")
-                expect(page.locator("#image-splats-files")).to_contain_text(re.compile(r"object\s*\.ply"))
-                expect(page.locator("#image-splats-files")).to_contain_text(re.compile(r"request\s*\.json"))
-                assert splat_calls == [("triposplat", 32768, 20, "synthetic")], splat_calls
-                page.screenshot(path=str(screenshots / "studio-image-splats.png"))
-                page.get_by_role("button", name="Unload 3D preview", exact=True).click()
-                expect(page.locator("#image-splats-status")).to_contain_text("preview unloaded")
-
+                page.set_viewport_size({"width": 1440, "height": 1000})
                 page.get_by_role("tab", name="Images", exact=True).click()
                 page.get_by_role("tab", name="MiniMax H3 Image", exact=True).click()
                 edit_zone = page.locator(".primary-reference:visible")
@@ -394,6 +371,40 @@ def main():
                 assert h3_edits == [(instruction, colors)], h3_edits
                 page.screenshot(path=str(screenshots / "studio-minimax-h3-image.png"))
 
+                # The Studio should keep the selected image paired with its seed.
+                home = (hardware.Gpu(0, "GTX 1080 Ti", 11, "pascal", False),
+                        hardware.Gpu(1, "RTX 3060", 12, "ampere", True))
+                with patch.object(hardware, "detect_gpus", return_value=home) as devices, \
+                        patch.object(registry, "model_is_ready", return_value=True):
+                    page.get_by_role("tab", name="Studio", exact=True).click()
+                    page.locator("#profile-home").click()
+                    expect(page.locator("#atelier-header")).to_contain_text("GTX 1080 Ti")
+                    assert settings.load_prefs()["text_gpu_index"] == 0
+                    page.locator("#studio-brief textarea").fill("A modernist villa")
+                    page.locator("#studio-seed input").fill("143")
+                    page.get_by_text("4 variations + proof sheet", exact=True).click()
+                    page.locator("#studio-render").click()
+                    expect(page.locator("#studio-message")).to_contain_text("4 ready")
+                    page.screenshot(path=str(screenshots / "studio-proofs.png"))
+                    page.locator("#studio-gallery img").last.click()
+                    expect(page.locator("#studio-message")).to_contain_text("seed 146")
+                    page.get_by_role("button", name="Reuse seed", exact=True).click()
+                    expect(page.locator("#studio-seed input")).to_have_value("146")
+                    page.locator("#studio-animate").click()
+                    expect(page.locator("#studio-reference img")).to_be_visible()
+                    expect(page.locator("#studio-install")).to_contain_text("Q8")
+                    devices.return_value = (hardware.Gpu(0, "RTX 2080 Ti", 11, "turing", True),)
+                    page.locator("#profile-office").click()
+                    expect(page.locator("#studio-install")).to_contain_text("Q6")
+                    page.locator("#profile-auto").click()
+                    expect(page.locator("#profile-auto")).to_have_class(re.compile("primary"))
+                    assert settings.load_prefs()["studio_profile"] == "auto"
+                    page.get_by_role("tab", name="Gallery", exact=True).click()
+                    page.locator("#history-grid img").first.click()
+                    expect(page.locator("#history-grid img").first).to_be_visible()
+                    page.locator("#history-animate").click()
+                    expect(page.locator("#studio-motion textarea")).to_be_visible()
+
                 expect(page.get_by_role("tab", name="Images", exact=True)).to_be_visible()
                 assert not errors, errors
                 browser.close()
@@ -401,7 +412,6 @@ def main():
                               "config_bytes": len(json.dumps(demo.config, default=str)), "page_errors": errors,
                               "simulated_generations": len(calls), "peak_concurrent_generations": peak,
                               "experimental_presets_checked": preset_checks,
-                              "simulated_image_splats": splat_calls,
                               "simulated_seedvr2_restorations": len(seed_calls),
                               "screenshots": str(screenshots)}, indent=2))
         finally:

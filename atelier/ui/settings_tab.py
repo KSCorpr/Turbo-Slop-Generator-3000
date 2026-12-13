@@ -58,6 +58,9 @@ def _save(**changes) -> dict:
     for stale in ("engine", "use_sd_server", "sd_server_port",
                   "comfyui_port", "resident_engine"):
         p.pop(stale, None)
+    if "studio_profile" not in changes and (changes.get("system_mode") == "manual"
+            or "auto_gpu_index" in changes or "text_gpu_index" in changes):
+        changes["studio_profile"] = "auto"
     p.update(changes)
     settings.save_prefs(p)
     return p
@@ -199,7 +202,8 @@ def _bias_note(bias: str, prefs: dict | None = None) -> str:
     return detail
 
 
-def build_settings_tab():
+def build_settings_tab(profile_bar=None, refresh_studio=None):
+    from .studio_tab import PROFILES, refresh_header
     from ..engine import comfy_backend
 
     with gr.Tab("⚙️ Settings") as settings_tab:
@@ -725,9 +729,17 @@ def build_settings_tab():
                     gr.update(value=priority), _bias_note(priority, p),
                     gr.update(value=settings.preferred_gpu_index(p)))
 
+        routing_outputs = [sage, int8_attn]
+        if profile_bar:
+            header, profile_buttons = profile_bar
+            routing_outputs += [header, *profile_buttons]
+
+        def refresh_routing():
+            return (*refresh_acceleration(), *(refresh_header() if profile_bar else ()))
+
         mode.change(_apply_mode, inputs=[mode],
                     outputs=[headline, model_plans, manual_controls, status,
-                             bias, bias_note, gpu]).then(refresh_acceleration, outputs=[sage, int8_attn], queue=False)
+                             bias, bias_note, gpu]).then(refresh_routing, outputs=routing_outputs, queue=False)
         refresh_plans.click(lambda: _system_table(), outputs=[model_plans])
 
         def _apply_bias(choice):
@@ -753,7 +765,7 @@ def build_settings_tab():
                     _system_table(p))
 
         gpu.input(_apply_gpu, inputs=[gpu, strategy, mode],
-                  outputs=[headline, status, model_plans]).then(refresh_acceleration, outputs=[sage, int8_attn], queue=False)
+                  outputs=[headline, status, model_plans]).then(refresh_routing, outputs=routing_outputs, queue=False)
 
         if multi_gpu:
             def _apply_strategy(choice, idx):
@@ -770,7 +782,7 @@ def build_settings_tab():
                 return _said(_OK + t("Image → prompt card saved."))
 
             tools_gpu.input(_apply_tools_gpu, inputs=[tools_gpu],
-                             outputs=[status])
+                             outputs=[status]).then(refresh_routing, outputs=routing_outputs, queue=False)
 
         # ---- Expert : chaque contrôle s'applique seul --------------------- #
         def _apply_expert(q, eq, fa_, off, til, clip, vae, cm, co,
@@ -819,6 +831,35 @@ def build_settings_tab():
                     bool(p.get("stream_layers")), *refresh_acceleration())
 
         _profile_widgets = [gpu, strategy, tools_gpu, *_expert, sage, int8_attn]
+
+        if profile_bar:
+            profile_outputs = [header, *profile_buttons, mode, headline, model_plans,
+                               status, *_profile_widgets]
+
+            def select_profile(key):
+                def pick():
+                    try:
+                        p = _save(**hardware.studio_profile(key))
+                    except ValueError as exc:
+                        gr.Warning(str(exc))
+                        return [gr.skip()] * len(profile_outputs)
+                    note = "Automatic model planning is active."
+                    if key == "home" and p["text_gpu_index"] == p["auto_gpu_index"]:
+                        note += " GTX 1080 absent. Using the RTX 3060 alone."
+                    if p.get("generation_backend") == "comfyui":
+                        note += " External ComfyUI servers control their own GPU."
+                    if "absent" in note or "ComfyUI" in note:
+                        gr.Info(note)
+                    return (*refresh_header(), gr.update(value="auto"), _headline(p),
+                            _system_table(p), _said(_OK + note),
+                            *_sync_profile())
+                return pick
+
+            for button, (_, key) in zip(profile_buttons, PROFILES):
+                event = button.click(select_profile(key), outputs=profile_outputs,
+                                     show_progress="hidden", **widgets.GPU_QUEUE)
+                if refresh_studio:
+                    event.then(*refresh_studio(), queue=False, show_progress="hidden")
 
         # ---- Theme, accounts ---------------------------------------------- #
         def _apply_download_limit(value):

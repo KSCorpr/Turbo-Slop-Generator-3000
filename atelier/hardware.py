@@ -607,6 +607,26 @@ def _match_cards(spec: tuple, gpus: tuple) -> tuple | None:
     return tuple(found)
 
 
+def studio_profile(key: str, cards: tuple | None = None) -> dict:
+    """Route devices by physical model while keeping automatic per-job planning."""
+    prefs = dict(studio_profile=key, system_mode="auto", auto_optimize=True,
+                 auto_gpu_index=None, text_gpu_index=None)
+    if key == "auto":
+        return prefs
+    if key not in ("home", "office"):
+        raise ValueError("Unknown studio GPU profile.")
+    cards = detect_gpus() if cards is None else cards
+    pattern, minimum, name = ((r"RTX\s*3060\b(?!\s*Ti)", 11.5, "RTX 3060 12 GB")
+                              if key == "home" else (r"RTX\s*2080\s*Ti\b", 10, "RTX 2080 Ti"))
+    main = next((g for g in cards if g.vram_gb >= minimum and re.search(pattern, g.name, re.I)), None)
+    if main is None:
+        raise ValueError(f"{name} is not visible on this computer. Current settings kept.")
+    spare = next((g for g in cards if re.search(r"GTX\s*1080(?:\s*Ti)?\b", g.name, re.I)), None)
+    prefs.update(auto_gpu_index=main.index,
+                 text_gpu_index=spare.index if key == "home" and spare else main.index)
+    return prefs
+
+
 def _home_prefs(cards: tuple) -> dict:
     """Le profil deux cartes, inchangé — il a été mesuré, pas deviné."""
     return rtx3060_1080ti_prefs(cards)

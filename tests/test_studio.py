@@ -216,10 +216,10 @@ class StudioWiringTests(unittest.TestCase):
              patch("atelier.history.scan", side_effect=AssertionError("startup history scan")):
             cls.demo = app.build_app()
 
-    def test_root_navigation_is_five_visible_workspaces(self):
+    def test_root_navigation_starts_with_studio(self):
         nav = next(b for b in self.demo.blocks.values() if b.elem_id == "studio-nav")
         self.assertEqual([b.id for b in nav.children],
-                         ["create", "tools", "history", "models", "system"])
+                         ["studio", "create", "tools", "history", "models", "system"])
 
     def test_retired_models_and_toolkit_enlargement_tabs_are_absent(self):
         tabs = [b for b in self.demo.blocks.values() if isinstance(b, gr.Tab)]
@@ -240,7 +240,7 @@ class StudioWiringTests(unittest.TestCase):
         self.assertTrue({"flux3-klein", "z-image-turbo", "multiview", "svg", "layers", "face",
                          "adetailer", "creative", "ltx25"}.isdisjoint(tabs))
         self.assertEqual({m.id for m in registry.load_base_models({})},
-                         {"flux2-klein-9b", "qwen-image-2.1-turbo", "moss-image-sft", "moss-image-kromoss",
+                         {"flux2-klein-4b", "flux2-klein-9b", "qwen-image-2.1-turbo", "moss-image-sft", "moss-image-kromoss",
                           "moss-image-juggernaut-turbo", "fibo2-dev", "fibo2-edit-turbo",
                           "krea2-turbo", "krea2-realism", "minimax-h3-image", "ideogram-4.6-dev"})
         for package in ("image:flux3-klein", "image:z-image-turbo", "tool:enhance", "tool:face",
@@ -289,7 +289,7 @@ class StudioWiringTests(unittest.TestCase):
         self.assertTrue(any(isinstance(block, gr.Checkbox) and "Edit mode" in block.label for block in krea_inputs))
 
     def test_every_inference_entry_uses_the_same_gpu_slot(self):
-        names = {"do_generate", "run", "do_png_style", "do_h3_video",
+        names = {"render_studio", "install_studio", "do_generate", "run", "do_png_style", "do_h3_video",
                  "install_h3_video", "run_upscale", "install_ksr",
                  "generate_pbr_stream", "_install_ai",
                  "run_unlimited_svg_stream", "install_unlimited_svg",

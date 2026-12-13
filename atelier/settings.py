@@ -69,6 +69,7 @@ DEFAULT_PREFS: dict[str, Any] = {
     # au moment de la génération. Manual = réglages experts et profils mesurés.
     # Les anciennes préférences restent intactes pour pouvoir revenir au manuel.
     "system_mode": "auto",
+    "studio_profile": "auto",
     "hardware_bias": "balanced",  # mémoire | balanced | qualité, même en auto
     # Moteur d'inférence pour la génération d'images : "sdcpp" (intégré) ou
     # "comfyui" (API HTTP locale, ex. http://127.0.0.1:8188).
@@ -276,9 +277,18 @@ def _read_preferences(path: Path, mtime_ns: int, size: int) -> dict[str, Any]:
 def load_prefs() -> dict[str, Any]:
     try:
         st = PREFS_FILE.stat()
-        return deepcopy(_read_preferences(PREFS_FILE, st.st_mtime_ns, st.st_size))
+        prefs = deepcopy(_read_preferences(PREFS_FILE, st.st_mtime_ns, st.st_size))
     except OSError:
         return deepcopy(DEFAULT_PREFS)
+    if prefs.get("system_mode") == "auto" and prefs.get("studio_profile") in ("home", "office"):
+        # A portable install can move to another machine, and Windows can
+        # enumerate the two cards in a different order after a driver update.
+        from .hardware import studio_profile
+        try:
+            prefs.update(studio_profile(prefs["studio_profile"]))
+        except ValueError:
+            prefs.update(studio_profile("auto"))
+    return prefs
 
 
 def save_prefs(prefs: dict[str, Any]) -> None:

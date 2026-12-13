@@ -55,7 +55,7 @@ class SharedWeightTests(unittest.TestCase):
         model_store.remember(a)
         a.write_bytes(b'changed')
         self.assertFalse(model_store.reuse(sha,len(b'weights'),self.root/'models/b.gguf'))
-        self.assertEqual(list(model_store.weight_files()),[a])
+        self.assertEqual(list(model_store.weight_files()),[a.resolve()])
 
     def test_cancel_before_hashing_does_not_modify_files(self):
         a=self.file('models/a.gguf');b=self.file('models/b.gguf')

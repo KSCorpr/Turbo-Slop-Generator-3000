@@ -90,6 +90,46 @@ base_models:
     vram_min_gb: 10
 
   # --------------------------------------------------------------------------
+  - id: flux2-klein-4b
+    name: "Flux.2 Klein 4B"
+    family: flux2
+    tags: [fast, distilled, editing]
+    description: >
+      Four-step studies, prompt-driven edits and visual variations. The compact
+      model uses Qwen3 4B and shares the Flux.2 VAE with Klein 9B.
+    sources:
+      diffusion:
+        repo: unsloth/FLUX.2-klein-4B-GGUF
+        match: "flux-2-klein-4b-{quant}.gguf"
+        quantizable: true
+        auto_quant_map: {Q4_K_M: Q6_K, Q5_K_S: Q8_0, Q5_K_M: Q8_0, Q6_K: Q8_0}
+      text_encoder:
+        repo: unsloth/Qwen3-4B-GGUF
+        match: "Qwen3-4B-{enc_quant}.gguf"
+        quantizable: true
+        auto_quant: Q6_K
+      vae:
+        repo: Comfy-Org/flux2-klein-9B
+        match: "split_files/vae/flux2-vae.safetensors"
+    defaults:
+      steps: 4
+      cfg_scale: 1.0
+      sampler: euler
+      scheduler: auto
+      width: 1024
+      height: 1024
+      supports_negative: false
+      edit: full
+    presets:
+      - {name: "Klein 4B · 4 steps", sampler: euler, scheduler: auto, steps: 4, cfg_scale: 1.0}
+      - {name: "Res 2S / Flux.2 (6)", sampler: res_2s, scheduler: flux2, steps: 6, cfg_scale: 1.0,
+         experimental: true, note: "Compare contours and surface texture at a fixed seed. This second-order solver costs extra evaluations."}
+      - {name: "Euler / SGM Uniform (6)", sampler: euler, scheduler: sgm_uniform, steps: 6, cfg_scale: 1.0,
+         experimental: true, note: "Redistribute the six sampling steps and compare how closely the edit follows the reference."}
+      - {name: "Euler / Beta (8)", sampler: euler, scheduler: beta, steps: 8, cfg_scale: 1.0,
+         experimental: true, note: "Try alternative noise spacing for graphic shapes. Inspect fine details before choosing this version."}
+    vram_min_gb: 8
+
   - id: qwen-image-2.1-turbo
     name: "Qwen Image 2.1 Turbo"
     family: qwen21

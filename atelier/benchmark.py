@@ -107,6 +107,7 @@ def _benchmark_prefs(base: dict, patch: dict) -> dict:
     # Time each placement as requested. A retry in another mode would
     # produce a misleading time and could make a failing profile win.
     merged["_benchmark"] = True
+    merged["_benchmark_auto_quant"] = base.get("system_mode") == "auto"
     merged["encoder_placement_forced"] = patch.get("encoder_placement_forced", False)
     merged["system_mode"] = patch.get("system_mode", "manual")
     merged["cache_mode"] = ""
@@ -228,7 +229,7 @@ def _run_case(model_id: str, prefs: dict, label: str,
 def _pick_model(prefs: dict) -> str | None:
     models = {m.id: m for m in registry.load_base_models(prefs)
               if not m.defaults.get("requires_reference")}
-    for wanted in ("krea2-turbo", "flux2-klein-9b"):
+    for wanted in ("flux2-klein-4b", "krea2-turbo", "flux2-klein-9b"):
         model = models.get(wanted)
         if model and registry.model_is_ready(model):
             return wanted

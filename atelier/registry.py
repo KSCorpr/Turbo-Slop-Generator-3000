@@ -142,6 +142,9 @@ def _build_base_model(m: dict[str, Any], prefs: dict[str, Any],
             # `quant_bias` : ce modèle est-il plus petit (ou plus gros) que
             # ce que l'échelle VRAM suppose ? Voir quant.shift().
             q = quant.shift(q_diff, int(spec.get("quant_bias") or 0))
+            if (prefs.get("system_mode") == "auto" or not prefs.get("quant")
+                    or prefs.get("_benchmark_auto_quant")):
+                q = spec.get("auto_quant_map", {}).get(q, q)
         else:
             q = None
         if q is not None:

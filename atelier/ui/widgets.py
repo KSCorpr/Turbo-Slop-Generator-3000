@@ -105,3 +105,54 @@ class ImageHandoff:
         trigger(transfer_image, inputs=inputs,
                 outputs=[*source_outputs, *target_outputs],
                 queue=False, show_progress="hidden")
+
+
+def stream_result(fn, *, tick=False):
+    """Stream a bounded log while a GPU task returns its original result object."""
+    import queue
+    import threading
+    from collections import deque
+
+    messages: "queue.Queue[str | None]" = queue.Queue()
+    result: dict = {}
+
+    def worker():
+        try:
+            result["value"] = fn(messages.put)
+        except Exception as exc:  # noqa: BLE001
+            result["error"] = str(exc)
+        finally:
+            messages.put(None)
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    lines: deque[str] = deque(maxlen=200)
+    yield "Working…", None, ""
+    done = False
+    while not done:
+        try:
+            item = messages.get(timeout=0.3)
+        except queue.Empty:
+            if tick:
+                yield None, None, None
+            continue
+        if item is None:
+            done = True
+        else:
+            lines.append(item)
+        for _ in range(200):
+            try:
+                item = messages.get_nowait()
+            except queue.Empty:
+                break
+            if item is None:
+                done = True
+                break
+            lines.append(item)
+        if not done:
+            yield "Working…", None, "\n".join(lines)
+    thread.join()
+    if "error" in result:
+        yield "Failed: " + result["error"], None, "\n".join(lines)
+    else:
+        yield "Completed.", result.get("value"), "\n".join(lines)

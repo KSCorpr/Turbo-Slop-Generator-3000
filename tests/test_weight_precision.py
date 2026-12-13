@@ -100,7 +100,7 @@ class CrossFormatTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(settings, 'MODELS_DIR', Path(tmp)):
             model = self.model(selected)
             for comp in model.components:
-                path = settings.model_repo_dir(comp.repo) / comp.requested()
+                path = settings.model_repo_dir(comp.repo) / comp.requested().replace("*", "fixture-")
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b'fixture')
             self.assertEqual(resolve_model_files(model)['diffusion'],

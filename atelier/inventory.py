@@ -193,6 +193,11 @@ def items(prefs: dict | None = None) -> list[Item]:
                              "them removes them all. Downloadable again: "
                              "Model catalog.")
 
+    from . import fastwan
+    for key, weight in fastwan.WEIGHTS.items():
+        out.append(Item("fastwan_" + key, "FastWan · " + weight.filename.split("/")[-1],
+                        "Models", [weight.path()],
+                        note="Shared by Q6 and Q8." if key in ("t5xxl", "vae") else "Studio video weights."))
     # --- Autres modèles ----------------------------------------------------
     for spec in taesd.SPECS.values():
         out.append(Item("taesd_"+spec.key, "TAESD / "+spec.name, "Models", [spec.path().parent],

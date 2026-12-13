@@ -59,7 +59,7 @@ class ComfyBackendTests(unittest.TestCase):
         model = registry.get_base_model(model_id, {})
         files: dict[str, Path] = {}
         for comp in model.components:
-            path = settings.model_repo_dir(comp.repo) / comp.requested()
+            path = settings.model_repo_dir(comp.repo) / comp.requested().replace("*", "fixture-")
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"weights")
             files[comp.role] = path

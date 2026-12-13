@@ -7,7 +7,7 @@ from .. import history
 from . import widgets
 
 
-def build_history_tab(tabs, generation_tabs, prompt_boxes):
+def build_history_tab(tabs, generation_tabs, prompt_boxes, studio_transfer=None):
     with gr.Tab("Gallery", id="history") as tab:
         gr.Markdown("### Your creations\nImages stay in **outputs/**. Browse, download the original, or reuse a prompt.")
         with gr.Row():
@@ -35,6 +35,10 @@ def build_history_tab(tabs, generation_tabs, prompt_boxes):
                 model = gr.Dropdown(choices=list(prompt_boxes), value=next(iter(prompt_boxes)),
                                     label="Reuse prompt with")
                 reuse = gr.Button("Use prompt in Images", variant="primary")
+                if studio_transfer:
+                    consumer, targets = studio_transfer
+                    gr.Button("Animate in Studio", elem_id="history-animate").click(
+                        consumer, [selected], [tabs, *targets], queue=False, show_progress="hidden")
                 with gr.Accordion("Saved generation details", open=False):
                     metadata = gr.Textbox(label="Parameters", lines=8, interactive=False,
                                           buttons=widgets.TEXT_COPY)

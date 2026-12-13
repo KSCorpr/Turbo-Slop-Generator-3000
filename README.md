@@ -1,5 +1,44 @@
 # Turbo Slop Generator 3000 · Studio
 
+## Image and motion studio
+
+[Guide en français pour les deux configurations RTX](docs/studio-rtx-fr.md)
+
+Start with **Studio → Image**, write a brief and pick a look. Choose a single
+frame or four variations with a downloadable PNG proof sheet. Select a frame
+to edit it, reuse its seed or **Animate selection**. **Gallery → Animate in
+Studio** also works with previously saved originals.
+
+The hardware buttons at the top use the automatic per-model planner. **Auto**
+clears the device overrides. **3060 + 1080** uses the RTX 3060 12 GB for
+generation and a detected GTX 1080 or 1080 Ti for Image → prompt. **2080 Ti**
+selects the RTX 2080 Ti 11 GB. A missing primary card leaves the current settings
+intact. An external ComfyUI server controls its own hardware.
+
+* **[FLUX.2 Klein 4B](https://huggingface.co/unsloth/FLUX.2-klein-4B-GGUF)**
+  uses four Euler steps, Qwen3 4B and the shared Flux.2 VAE. **Images** has
+  the full sampler and reference controls. Studio can show step previews when
+  the installed sd.cpp build supports them.
+* **[FastWan 2.2 FullAttn 5B](https://huggingface.co/Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF)**
+  uses the [three-step sd.cpp recipe](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/models/wan.md).
+  Start from text or an optional first frame. Camera choices add directions to
+  the prompt. Auto prefers Q8 on the 3060 and Q6 on the 2080 Ti and can reuse
+  the other installed variant. Video requires sd.cpp even if the image backend
+  is ComfyUI. Install packs on demand. A full pack includes shared UMT5 and
+  Wan VAE weights and takes about 12–13 GB on disk.
+* **Outputs** include a silent 16 fps MP4, a JSON record and optionally a ZIP
+  of numbered PNGs extracted before MP4 compression. The 2, 3 and 5 second
+  settings include the first frame and produce 33, 49 or 81 frames. The first
+  frame is centre-cropped to match the canvas. Start with **Draft** at 2 s
+  and check the framing before a longer render.
+
+ZIP updates from this branch follow `codex/atelier-rtx`. To measure image
+performance on the local machine, use **System → Settings → Measure on my
+machine** after installing an image model. Timings depend on the exact
+weights, engine, desktop VRAM usage and free system memory.
+
+## Features
+
 **SageAttention:** optional native CUDA acceleration for sd.cpp images and LTX.
 Enable **System → Settings → SageAttention (CUDA)** after updating the engine.
 RTX 30-series or newer required; incompatible cards keep standard attention.
@@ -14,7 +53,7 @@ are generated outputs. SDXL custom checkpoints are marked as personal data.
 
 **TAESD / tiny autoencoders:** optional per-model TAE previews or fast final
 encoding/decoding, with shared downloads in Models. Preview-only keeps the
-original final VAE; full mode may soften detail. Supports the seven catalog
+original final VAE; full mode may soften detail. Available for supported catalog
 image models. [Install and choose a mode](docs/taesd.md).
 
 **Choose weights before generating:** every Images workspace now offers an
@@ -36,8 +75,8 @@ the installed weights. [How model checks work](docs/model-updates.md).
 **Fibo 2.0:** native **Dev** generation/editing (20 steps, CFG 5) and
 **Edit Turbo** reference editing (4 steps, CFG 1), with INT8 ConvRot weights,
 shared Flux.2 VAE / Qwen3-VL 4B components and structured JSON captions.
-Run `update.bat`, download the chosen variant in **Models**, then use its
-**Images** tab. Requires sd.cpp build 985+. Weights are CC BY-NC 4.0;
+Install Edit Turbo from **Tools & 3D → Vintage restore** or select the weights
+in **Models**. Requires sd.cpp build 985+. Weights are CC BY-NC 4.0;
 commercial use requires a BRIA agreement. [Setup and limits](docs/fibo2.md).
 
 **MiniMax H3 Image:** use `update.bat` for sd.cpp build 1088 or newer, then
@@ -132,13 +171,14 @@ is excluded from the file menu. Actual GPU output and speed remain unverified.
 > it accordingly: it’s a hobby tool, not battle-tested production software. Read
 > the code, test before relying on it, and report anything that breaks.
 
-**Five main tabs** keep the core workflow visible. Choose a model inside
+**Six main tabs** keep the core workflow visible. Choose a model inside
 **Images**, write a prompt, then press **Generate** or **Ctrl/Cmd+Enter**. The main reference, model variant, aspect ratio and quality stay close to the prompt. Advanced sampling contains seed and batch. **Manage weights** opens the matching catalog entry.
 
 | Tab | What it does |
 |---|---|
-| **Images** | Flux.2 Klein, Qwen Image 2.1 Turbo, MiniMax H3 Image, [MOSS-Image SFT](docs/moss-image.md), Fibo 2, Krea 2 and Xanax; sampling controls follow each model's requirements. |
-| **Tools & 3D** | Image-to-prompt, depth, cutouts, upscaling, restoration, Outpaint and textured 3D. |
+| **Studio** | Art direction, proofs, selection, editing, FastWan shots and PNG sequences. |
+| **Images** | Advanced controls for Flux.2 Klein 4B and 9B, Qwen Image 2.1 Turbo, MiniMax H3 Image, Ideogram, [MOSS-Image SFT](docs/moss-image.md) and Krea 2. |
+| **Tools & 3D** | Image-to-prompt, depth, cutouts, upscaling, restoration, MiniMax H3 video and textured 3D. |
 | **Gallery** | Browse local outputs, search filenames, download originals and reuse prompts; 24 thumbnails per page. |
 | **Models** | Searchable catalog for image models, restoration, Toolkit and 3D; shared weights and on-demand downloads. [Model storage guide](docs/model-catalog.md). |
 | **System** | Settings, disk management, help and GGUF conversion. |

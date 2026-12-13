@@ -11,7 +11,7 @@ from typing import Callable
 from .. import settings
 from . import sdcpp
 
-OUTPUT_PREFIXES = ("ltx-2.5-", "h3-video-", "h3-video-pih3-")
+OUTPUT_PREFIXES = ("ltx-2.5-", "h3-video-", "h3-video-pih3-", "fastwan-")
 
 
 def _ffmpeg_exe(log: Callable[[str], None] | None = None) -> str:
