@@ -9,6 +9,7 @@ from unittest.mock import patch
 import gradio as gr
 from PIL import Image
 
+from tests.weight_fixtures import sparse_truncate
 from atelier import benchmark, downloader, hardware, registry, sampling, settings, system_profile
 from atelier.engine import generate, sdcpp
 from atelier.ui import generate_tab
@@ -37,7 +38,7 @@ class FiboTests(unittest.TestCase):
         with path.open("wb") as stream:
             stream.write(b"test weights")
             if size:
-                stream.truncate(size)
+                sparse_truncate(stream, size)
         return path
 
     def install_model(self, model):

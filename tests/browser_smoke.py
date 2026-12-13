@@ -24,6 +24,11 @@ os.environ["GRADIO_ANALYTICS_ENABLED"] = "False"
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["NO_PROXY"] = "127.0.0.1,localhost"
 os.environ["no_proxy"] = "127.0.0.1,localhost"
+# app redirects XDG_CACHE_HOME to its portable runtime. The test browser
+# was installed beforehand, using the runner's original cache directory.
+if sys.platform.startswith("linux"):
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(cache / "ms-playwright"))
 
 from PIL import Image, ImageDraw
 from playwright.sync_api import expect, sync_playwright

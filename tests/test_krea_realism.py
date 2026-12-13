@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import gradio as gr
 
+from tests.weight_fixtures import sparse_truncate
 from atelier import benchmark, downloader, hardware, registry, sampling, settings, system_profile
 from atelier.engine import generate, sdcpp
 from atelier.ui import generate_tab
@@ -173,7 +174,7 @@ class KreaRealismTests(unittest.TestCase):
     def test_twelve_gb_card_uses_ram_and_tiling_for_large_checkpoint(self):
         files = {c.role: self.install(c) for c in self.model.components}
         with files["diffusion"].open("wb") as stream:
-            stream.truncate(SIZES[INT8])  # fichier creux, aucun téléchargement
+            sparse_truncate(stream, SIZES[INT8])  # fichier creux, aucun téléchargement
         resolved = generate.resolve_model_files(self.model)
         with patch.object(hardware, "detect_gpus", return_value=(
                 hardware.Gpu(0, "RTX 3060", 12, "ampere", True),)), \
