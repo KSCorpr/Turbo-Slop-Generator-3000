@@ -718,7 +718,7 @@ def build_workflow(
             "manual_cache_gb": 0.0,
             "vram_headroom_gb": 3.5,
             "free_vram_after_sampling": True,
-            "log_stats": True,
+            "log_stats": False,
         })
         model_ref = [strata_id, 0]
 

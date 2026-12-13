@@ -83,6 +83,7 @@ def system_report() -> dict[str, Any]:
     used = hardware.used_vram_gb()
     for gpu in hardware.detect_gpus():
         item = asdict(gpu)
+        item.pop("uuid", None)  # Hardware identifiers stay local.
         item.update({"sm": gpu.sm, "pcie": gpu.pcie_label,
                      "free_vram_gb": free.get(gpu.index, 0.0),
                      "used_vram_gb": used.get(gpu.index, 0.0)})

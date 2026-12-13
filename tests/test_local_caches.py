@@ -63,7 +63,8 @@ class LocalCacheIsolationTests(unittest.TestCase):
             self.assertTrue(Path(val).is_dir(), f"{key} directory missing: {val}")
 
     def test_child_env_inherits_in_app_cache_paths(self):
-        with patch.object(settings, "CACHE_DIR", self.root / ".cache"), \
+        with patch("atelier.hardware.detect_gpus", return_value=()), \
+             patch.object(settings, "CACHE_DIR", self.root / ".cache"), \
              patch.object(settings, "TMP_DIR", self.root / "tmp"), \
              patch.object(settings, "RUNTIME_DIR", self.root / "runtime"):
             env = settings.child_env(gpu_index=0)

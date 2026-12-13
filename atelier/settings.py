@@ -84,10 +84,8 @@ DEFAULT_PREFS: dict[str, Any] = {
     # annoncé « sur la 2e carte » soit en réalité relu depuis la RAM à travers
     # un port PCIe lent. Vide = laisser le moteur / le profil décider.
     "params_backend": "",
-    # EXPÉRIMENTAL : répartit AUTOMATIQUEMENT le modèle (diffusion/encodeur/VAE)
-    # sur TOUS les GPU visibles selon leur VRAM (sd.cpp --auto-fit). Permet
-    # d'utiliser la VRAM d'une 2e carte (ex. 1080 Ti) pour la DIFFUSION elle-même,
-    # pas seulement l'encodeur. Remplace le split d'encodeur ci-dessus.
+    # sd.cpp places weights within the selected card's memory budget.
+    # An explicit encoder split is a separate strategy.
     "auto_fit": False,
     # Mode de découpe entre GPU : "layer" (blocs entiers, défaut) ou "row"
     # (lignes de matmul réparties, CUDA seulement).
@@ -289,10 +287,18 @@ def save_prefs(prefs: dict[str, Any]) -> None:
     _read_preferences.cache_clear()
 
 
-def generation_gpu_index(prefs: dict[str, Any]) -> int | None:
+def preferred_gpu_index(prefs: dict[str, Any]) -> int | None:
     """Choix de carte actif ; l'ancien choix manuel ne fige pas l'auto."""
     return (prefs.get("auto_gpu_index") if prefs.get("system_mode") == "auto"
             else prefs.get("gpu_index"))
+
+
+def generation_gpu_index(prefs: dict[str, Any]) -> int | None:
+    """Resolve the card before any sd.cpp, ComfyUI or Torch child starts."""
+    from . import hardware
+    index = preferred_gpu_index(prefs)
+    gpu = hardware.select_gpu(hardware.detect_gpus(), index)
+    return gpu.index if gpu is not None else index
 
 
 # --- localisation du binaire stable-diffusion.cpp --------------------------
@@ -341,7 +347,8 @@ def child_env(gpu_index: "int | None" = None) -> dict:
     except OSError:
         pass
     if gpu_index is not None:
-        env["CUDA_VISIBLE_DEVICES"] = str(gpu_index)
+        from . import hardware
+        hardware.pin_cuda(env, gpu_index)
     return env
 
 

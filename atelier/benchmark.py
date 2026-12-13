@@ -27,25 +27,13 @@ class Placement:
 
 
 def _selected_gpu(prefs: dict, gpus: tuple[hardware.Gpu, ...]) -> hardware.Gpu | None:
-    wanted = prefs.get("gpu_index")
-    selected = next((g for g in gpus if g.index == wanted), None)
-    return selected or (max(gpus, key=lambda g: g.vram_gb) if gpus else None)
+    return hardware.select_gpu(gpus, settings.preferred_gpu_index(prefs))
 
 
 def placement_candidates(prefs: dict | None = None,
                          gpus: tuple[hardware.Gpu, ...] | None = None
                          ) -> list[Placement]:
-    """Scénarios réellement comparables sur cette machine.
-
-    Auto-fit en fait partie depuis qu'il a changé de nature en amont. C'était
-    une option MULTI-GPU — répartir un modèle sur plusieurs cartes — et
-    l'application la refusait partout pour cette raison. Ce n'est plus ce
-    qu'elle fait : sur UNE carte, elle étage désormais chaque module (VRAM,
-    puis RAM, puis une autre carte, puis le disque) selon les budgets
-    réellement libres. C'est exactement l'arbitrage qu'on règle à la main avec
-    l'échelle de quantification et les raccourcis CPU — donc quelque chose à
-    MESURER, pas à activer par principe ni à refuser par habitude.
-    """
+    """Single-card strategies, plus explicit secondary-card experiments."""
     prefs = prefs or settings.load_prefs()
     gpus = gpus if gpus is not None else hardware.detect_gpus()
     main = _selected_gpu(prefs, gpus)
@@ -116,11 +104,14 @@ def _merge_prefs(base: dict, patch: dict) -> dict:
 
 def _benchmark_prefs(base: dict, patch: dict) -> dict:
     merged = _merge_prefs(base, patch)
-    # Un benchmark mesure le placement, pas le cache entre pas.
+    # Time each placement as requested. A retry in another mode would
+    # produce a misleading time and could make a failing profile win.
+    merged["_benchmark"] = True
+    merged["encoder_placement_forced"] = patch.get("encoder_placement_forced", False)
+    merged["system_mode"] = patch.get("system_mode", "manual")
     merged["cache_mode"] = ""
     merged["cache_option"] = ""
     merged["cache_by_model"] = {}
-    merged["max_vram"] = ""
     merged["stream_layers"] = False
     return merged
 
@@ -163,7 +154,8 @@ def _one_run(model_id: str, prefs: dict, defaults: dict,
                       (8 if model_id == "qwen-image-2.1-turbo" else
                        min(4, int(defaults.get("steps", 4))))),
             cfg_scale=float(defaults.get("cfg_scale", 1.0)),
-            width=512, height=512, seed=BENCHMARK_SEED, batch_count=1,
+            width=prefs.get("_benchmark_size", 512), height=prefs.get("_benchmark_size", 512),
+            seed=BENCHMARK_SEED, batch_count=1,
             sampler=defaults.get("sampler", "euler"),
             schedule=defaults.get("scheduler", "auto"),
             flow_shift=float(defaults.get("flow_shift", 0.0) or 0.0),
@@ -204,6 +196,8 @@ def _run_case(model_id: str, prefs: dict, label: str,
             if log:
                 log(f"[benchmark] {label} — {kind} ({i}/{total})")
             elapsed, outs, delta = _one_run(model_id, prefs, d, log)
+            if not outs or not all(Path(p).is_file() for p in outs):
+                raise RuntimeError("The engine produced no image.")
             if i <= WARMUP_RUNS:
                 continue
             times.append(elapsed)
@@ -259,34 +253,81 @@ def _winner(results: list[dict]) -> dict | None:
     c'est-à-dire le plus simple : `placement_candidates` les range du plus sûr
     au plus exotique.
     """
-    ok = [r for r in results if r.get("ok")]
+    ok = [r for r in results if r.get("ok") and r.get("eligible", True)]
     if not ok:
         return None
     best = min(ok, key=lambda r: r["seconds"])
-    noise = max(r.get("spread_seconds", 0.0) for r in ok)
-    close = [r for r in ok if r["seconds"] - best["seconds"] <= noise]
-    return close[0] if len(close) > 1 else best
+    # A slow, unstable third candidate must not decide a two-way comparison.
+    return next(r for r in ok if r["seconds"] - best["seconds"] <= max(
+        best.get("spread_seconds", 0.0), r.get("spread_seconds", 0.0)))
+
+
+def _measurement_modes(base: dict, include_pascal: bool) -> list[Placement]:
+    cards = hardware.detect_gpus()
+    main = _selected_gpu(base, cards)
+    if main is None:
+        return []
+    modes = placement_candidates(base, cards)
+    if base.get("system_mode") == "auto":
+        # Match the catalog resolved by Auto, including per-model encoder
+        # defaults. A saved manual quality setting must not change the test.
+        quant, _ = registry.effective_quants(base)
+        for mode in modes:
+            mode.prefs_patch.update(quant=quant, enc_quant=None, max_vram="auto",
+                                    stream_layers=False, conv_direct_diffusion=False,
+                                    conv_direct_vae=False)
+        modes.insert(0, Placement(
+            "automatic", f"{main.name} · automatic per-model placement",
+            {"system_mode": "auto", "auto_optimize": True, "auto_gpu_index": base.get("auto_gpu_index")}))
+    elif base.get("params_backend") == "diffusion=cuda0,vae=cuda0,te=cpu" and not base.get("auto_fit"):
+        # Also compare the current single-card Home / Office preset.
+        modes.insert(0, Placement(
+            "single-hybrid", f"{main.name} · image on GPU, text weights in RAM",
+            {"system_mode": "manual", "auto_optimize": False,
+             "gpu_index": main.index, "encoder_gpu_index": None, "auto_fit": False,
+             "params_backend": base["params_backend"],
+             "flags": {**base.get("flags", {}), "clip_on_cpu": False,
+                       "offload_to_cpu": False, "vae_on_cpu": False}}))
+    for mode in modes:
+        if mode.key != "automatic":
+            mode.prefs_patch.update(system_mode="manual", stream_layers=False)
+    if not include_pascal:
+        modes = [m for m in modes if not generate.encoder_gpu_too_slow(
+            m.prefs_patch.get("encoder_gpu_index"), main.index)]
+    return modes
 
 
 def run_hardware_benchmark(model_id: str | None = None,
                            log: Callable[[str], None] | None = None,
-                           cancel: Callable[[], bool] | None = None) -> Path:
+                           cancel: Callable[[], bool] | None = None, *,
+                           size: int = 1024, include_pascal: bool = False) -> Path:
     base = settings.load_prefs()
+    if size not in (512, 1024, 1536):
+        raise ValueError("Choose a supported benchmark size.")
+    if base.get("generation_backend") == "comfyui":
+        raise RuntimeError("Choose sd.cpp to measure sd.cpp placement. ComfyUI manages its own GPU memory.")
     selected = model_id or _pick_model(base)
     if not selected:
         raise RuntimeError("No model installed: download Krea 2 Turbo or Flux.2.")
-    modes = placement_candidates(base)
+    modes = _measurement_modes(base, include_pascal)
     if not modes:
         raise RuntimeError("No NVIDIA GPU detected.")
     results = []
     for mode in modes:
         prefs = _benchmark_prefs(base, mode.prefs_patch)
+        prefs["_benchmark_size"] = size
         result = _run_case(selected, prefs, mode.label, log, cancel)
-        result.update({"key": mode.key, "prefs_patch": mode.prefs_patch})
+        slow = generate.encoder_gpu_too_slow(prefs.get("encoder_gpu_index"), prefs.get("gpu_index"))
+        result.update({"key": mode.key, "prefs_patch": mode.prefs_patch,
+                       "eligible": mode.key == "automatic" or not slow})
+        if log and not result["ok"]:
+            log(f"[benchmark] {mode.label} failed: {result['error']}")
         results.append(result)
     winner = _winner(results)
     payload = {
-        "schema": 2, "kind": "hardware-placement", "seed": BENCHMARK_SEED,
+        "schema": 3, "kind": "hardware-placement", "seed": BENCHMARK_SEED,
+        "requested_size": [size, size],
+        "main_gpu_index": settings.generation_gpu_index(base),
         "model_id": selected, "system": diagnostics.system_report(),
         "warmup_runs": WARMUP_RUNS, "measured_runs": MEASURED_RUNS,
         "results": results,
@@ -301,7 +342,16 @@ def apply_recommendation(report_path: str | Path) -> str:
     patch = data.get("recommended_prefs_patch")
     if not isinstance(patch, dict) or not patch:
         raise RuntimeError("This report holds no valid profile to apply.")
+    if data.get("schema") == 3:
+        winner = next((r for r in data["results"] if r["key"] == data.get("recommended_mode")), None)
+        if not (winner and winner.get("ok") and winner.get("eligible") and winner.get("prefs_patch") == patch):
+            raise RuntimeError("The recommended placement did not finish a valid measurement.")
+        prev = {g["index"]: g["name"] for g in data["system"]["gpus"]}
+        current = {g.index: g.name for g in hardware.detect_gpus()}
+        if prev != current or settings.generation_gpu_index(settings.load_prefs()) != data["main_gpu_index"]:
+            raise RuntimeError("The GPU selection has changed. Rerun the measurement on this machine.")
     prefs = _merge_prefs(settings.load_prefs(), patch)
-    prefs["system_mode"] = "manual"  # explicit measured placement must take effect
+    prefs["system_mode"] = patch.get("system_mode", "manual")
+    prefs.pop("encoder_placement_forced", None)
     settings.save_prefs(prefs)
     return str(data.get("recommended_mode") or "measured profile")

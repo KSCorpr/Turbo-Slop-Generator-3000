@@ -43,7 +43,8 @@ def _size_gib(path: Path | None) -> float | None:
 def plan_for_model(model: registry.BaseModel, files: dict, prefs: dict,
                    sd_cli: Path | None, width: int = 1024,
                    height: int = 1024, has_reference: bool = False,
-                   available_gib: float | None = None) -> SystemPlan:
+                   available_gib: float | None = None, *,
+                   reference_count: int = 0) -> SystemPlan:
     """Choose residency, GPU and compute budget for this model and image.
 
     Weight size is known from installed files, not a guessed parameter count.
@@ -58,11 +59,14 @@ def plan_for_model(model: registry.BaseModel, files: dict, prefs: dict,
     flags["vae_tiling"] = flags["vae_tiling"] or width * height > 1024 ** 2
     image_path = files.get("diffusion") or files.get("model_path")
     image_gib = _size_gib(image_path)
-    vae_gib = _size_gib(files.get("vae")) or 0.0
     if image_gib is not None:
-        image_gib += (vae_gib + (_size_gib(files.get("image_adapter")) or 0.0)
-                      + (_size_gib(files.get("taesd")) or 0.0))
-    encoder_gib = _size_gib(files.get("enc"))
+        extra = {files.get(k) for k in ("vae", "image_adapter", "taesd", "uncond")}
+        extra.update(files.get("adapters") or ())
+        image_gib += sum(_size_gib(path) or 0.0 for path in extra if path and path != image_path)
+    encoders = {files.get(k) for k in ("enc", "t5xxl", "clip_l")} - {None}
+    sizes = [_size_gib(path) for path in encoders]
+    encoder_gib = sum(sizes) if sizes and all(sizes) else None
+    has_reference = has_reference or reference_count > 0
     vision_gib = _size_gib(files.get("llm_vision")) if has_reference else None
 
     if gpu is None:
@@ -82,15 +86,26 @@ def plan_for_model(model: registry.BaseModel, files: dict, prefs: dict,
         free = max(0.0, gpu.vram_gb - 1.0)  # nvidia-smi unavailable
     free = min(free, gpu.vram_gb)
     pixels = max(1, width * height) / (1024 ** 2)
-    reserve = (1.5 + max(0.0, pixels - 1.0) * 0.8
+    # Keep room for the graph and Windows desktop on 11–12 GiB devices.
+    # The reference projector is shared. Each additional image has activations.
+    reserve = ((2.0 if gpu.vram_gb <= 12 else 1.5)
+               + max(0.0, pixels - 1.0) * 0.8
                + (0.75 if has_reference else 0.0)
+               + 0.25 * max(0, reference_count - 1)
                + (vision_gib or 0.0)
                + (0.5 if model.family == "qwen21" else 0.0))
     fits = image_gib is not None and image_gib + reserve <= free
-    # The encoder's weights are stored in RAM; its math runs on the main RTX.
-    # This avoids wasting VRAM while also avoiding fp16 compute on a Pascal.
+    # Keep the text computation on the selected GPU in either case.
     flags.update(offload_to_cpu=False, clip_on_cpu=False, vae_on_cpu=False)
     if fits and "--params-backend" in known:
+        # Small packages can skip staging the text weights altogether. Leave
+        # an additional margin for size estimates and changes in free VRAM.
+        if (gpu.tensor_cores and encoder_gib is not None
+                and prefs.get("hardware_bias") != "memory"
+                and image_gib + encoder_gib + reserve + 0.75 <= free):
+            return SystemPlan(gpu.index, flags, "diffusion=cuda0,vae=cuda0,te=cuda0",
+                              False, "", False, "image and text weights on GPU",
+                              image_gib, encoder_gib, free)
         params = "diffusion=cuda0,vae=cuda0,te=cpu"
         budget = (sdcpp.max_vram_arg("auto") if
                   "--max-vram" in known and image_gib + reserve + 0.5 > free
@@ -103,7 +118,7 @@ def plan_for_model(model: registry.BaseModel, files: dict, prefs: dict,
         # An older engine cannot stage only the encoder. Keep everything on
         # GPU if it fits; otherwise use its legacy RAM offload for the whole
         # model. Never pretend a nonexistent flag has been applied.
-        if encoder_gib is not None and image_gib + encoder_gib + reserve > free:
+        if encoders and (encoder_gib is None or image_gib + encoder_gib + reserve > free):
             flags["offload_to_cpu"] = True
             placement = "weights in RAM (update sd.cpp for split residency)"
         else:

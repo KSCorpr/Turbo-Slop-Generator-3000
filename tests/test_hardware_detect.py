@@ -70,6 +70,14 @@ class DetectGpusTests(unittest.TestCase):
         self.assertEqual(gpus[0].arch, "ampere")
         self.assertEqual(gpus[0].driver, "550.54")
 
+    def test_cuda_uuid_matches_physical_index_even_when_rows_are_reversed(self):
+        gpus = self._detect({
+            "index,name,memory.total,compute_cap,driver_version": self.MODERN,
+            "index,pci.bus_id,pcie.link.gen.current,pcie.link.width.current,uuid":
+                "1, 02:00.0, 3, 4, GPU-spare\n0, 01:00.0, 3, 16, GPU-main\n"})
+        self.assertEqual(gpus[0].uuid, "GPU-main")
+        self.assertNotIn("GPU-main", repr(gpus[0]))
+
     def test_old_driver_still_detects_the_card(self):
         # Le pilote refuse la requête complète : on doit retomber sur la courte
         # plutôt que de conclure « aucun GPU » et basculer en mode CPU.

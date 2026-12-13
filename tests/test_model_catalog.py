@@ -97,6 +97,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_tool_install_routes_through_existing_script_and_generation_gpu(self):
         with patch.object(model_catalog.JOB,'run') as run,patch.object(model_catalog,'ready',return_value=True), \
+             patch("atelier.hardware.detect_gpus", return_value=()), \
              patch.object(settings,'generation_gpu_index',return_value=1):
             model_catalog.install('tool:depth',log=lambda _:None)
         command=run.call_args.args[0]

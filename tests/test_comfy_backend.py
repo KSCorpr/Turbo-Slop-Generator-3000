@@ -318,11 +318,17 @@ class ComfyBackendTests(unittest.TestCase):
 
         with patch.object(setup_media, "environment", side_effect=fake_env), \
              patch.object(setup_media, "_install_source", side_effect=fake_install_source), \
+             patch.object(setup_media.transfers, "hf_hub_download") as download, \
              patch.object(setup_media, "pip", side_effect=lambda py, *a: pip_calls.append((py, a))), \
              patch.object(setup_media, "run", side_effect=lambda *a: run_calls.append(a)), \
              patch.object(setup_media.platform, "system", return_value="Windows"):
             setup_media.main(["comfyui-backend"])
 
+        download.assert_called_once_with(
+            repo_id=addons.KREA2_PIXELHEAD_REPO, filename=addons.KREA2_PIXELHEAD_FILE,
+            revision=addons.KREA2_PIXELHEAD_REVISION,
+            local_dir=str(settings.model_repo_dir(addons.KREA2_PIXELHEAD_REPO) / "pixel_heads"),
+        )
         self.assertTrue(comfy_backend.is_managed_installed())
         self.assertTrue(model_catalog.ready("addon:comfyui-backend"))
         self.assertTrue(any("torch==2.7.1+cu128" in args for _, args in pip_calls), pip_calls)

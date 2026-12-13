@@ -127,13 +127,6 @@ _SLOW_ENCODER_GPU = (
     "them.")
 
 
-# Réserve creusée par la reprise après OOM sous auto-fit. 3 Gio et non 1 : le
-# but n'est pas de frôler la limite une seconde fois mais de faire basculer un
-# module entier hors de la carte, et le module le plus petit (le VAE) pèse déjà
-# plus d'un gigaoctet une fois son espace de calcul compté.
-_OOM_RELIEF_SPARE_GIB = 3.0
-
-
 def _te_on_cpu(params_backend: str) -> str:
     """La même résidence, mais avec l'encodeur en RAM.
 
@@ -185,7 +178,7 @@ def _resolved_flags(prefs: dict) -> tuple[dict[str, bool], int | None]:
         gpu_index = prof.gpu.index if prof.gpu else None
     else:
         flags = dict(prefs.get("flags", {}))
-        gpu_index = prefs.get("gpu_index")
+        gpu_index = settings.generation_gpu_index(prefs)
     # Convolution directe : réglage DÉLIBÉRÉ de l'utilisateur, pas une
     # déduction matérielle. On l'ajoute après coup pour qu'il survive aussi
     # bien au profil automatique qu'aux presets « 1 clic », qui remplacent le
@@ -203,6 +196,10 @@ def _apply_loras(prompt: str, loras: list[tuple[str, float]]) -> str:
 
 def _lora_file(name: str) -> Path | None:
     """Résout le fichier LoRA à partir de son nom (sans extension)."""
+    if name.lower().endswith((".safetensors", ".gguf", ".ckpt", ".pt")):
+        path = settings.LORA_DIR / name
+        if path.is_file():
+            return path
     for ext in (".safetensors", ".gguf", ".ckpt", ".pt"):
         p = settings.LORA_DIR / f"{name}{ext}"
         if p.is_file():
@@ -243,6 +240,7 @@ def _h3_image_memory_guard(
     params_backend: str,
     max_vram: str,
     sd_cli: Path,
+    available_gib: float | None = None,
     log: Callable[[str], None] | None = None,
 ) -> tuple[dict[str, bool], bool, str, str, list[str], bool, str]:
     """Tune sd.cpp memory flags for MiniMax H3 Image (4 MP–16 MP) to prevent VRAM OOM.
@@ -269,10 +267,14 @@ def _h3_image_memory_guard(
     image_gib = _file_size_gib(diffusion) + _file_size_gib(vae)
     pixels = max(1.0, (width * height) / (1024 ** 2))
     vram_gb = gpu.vram_gb if gpu else 0.0
+    if gpu and not gpu.is_apple and available_gib is None:
+        available_gib = hardware.free_vram_gb(gpu.index)
+    usable_gib = min(vram_gb - 1.0, available_gib or vram_gb)
     reserve = 1.5 + max(0.0, pixels - 1.0) * 0.8 + (1.0 if has_reference else 0.0)
     needs_offload = bool(
         gpu is not None and not gpu.is_apple and (
-            (image_gib > 0.0 and image_gib + reserve > max(0.0, vram_gb - 1.0))
+            (image_gib > 0.0 and image_gib + reserve > max(0.0, usable_gib))
+            or (flags.get("offload_to_cpu") and not params_backend and not auto_fit)
             or (image_gib == 0.0 and vram_gb <= 16.0)
         )
     )
@@ -541,10 +543,12 @@ def generate(
     h3_image_pdmd: bool = False,
     min_generation_area: int | None = None,
 ) -> list[Path]:
-    # A benchmark supplies an in-memory placement deliberately. It must not
-    # inherit the saved automatic mode, which would erase the tested flags.
-    prefs = ({**prefs_override, "system_mode": "manual"}
-             if prefs_override is not None else settings.load_prefs())
+    # A benchmark may explicitly measure Auto. Legacy callers supplying
+    # raw flags expect a manual placement regardless of the saved mode.
+    prefs = settings.load_prefs() if prefs_override is None else dict(prefs_override)
+    measuring = prefs_override is not None and bool(prefs.get("_benchmark"))
+    if prefs_override is not None and not measuring:
+        prefs["system_mode"] = "manual"
     use_comfy = prefs.get("generation_backend") == "comfyui"
     sd_cli = None if use_comfy else settings.find_sd_cli()
     if not use_comfy and sd_cli is None:
@@ -672,10 +676,6 @@ def generate(
             log(f"TAE: {taesd.for_model(model).name}; " +
                 ("previews only, original VAE retained for the final image."
                  if tiny_mode == "preview" else "fast encoding and final decoding; fine detail may change."))
-    if moss_dmd:
-        files["image_adapter"] = dmd_adapter.path()
-    if krea_distill:
-        files["image_adapter"] = krea_adapter.path()
     model_path, diffusion, vae = (files["model_path"], files["diffusion"],
                                   files["vae"])
     enc, uncond = files["enc"], files["uncond"]
@@ -773,25 +773,6 @@ def generate(
                                    output_size=(target_w, target_h))
         return paths
 
-    automatic = prefs_override is None and prefs.get("system_mode") == "auto"
-    plan = (system_profile.plan_for_model(
-        model, files, prefs, sd_cli, width=int(width), height=int(height),
-        has_reference=bool(ref_image or init_image)) if automatic else None)
-    flags, gpu_index = ((plan.flags, plan.gpu_index) if plan else
-                        _resolved_flags(prefs))
-    if model.family == "minimax_h3_image":
-        flags = {**flags, "vae_tiling": True}
-    # Manual "Automatic (best card)" may leave the saved index empty. Pin
-    # the detected card so quantized CUDA attention never lands on CUDA device 0 by chance.
-    if (prefs.get("sage_attention") or prefs.get("int8_attention")) and gpu_index is None:
-        selected = hardware.auto_profile().gpu
-        gpu_index = selected.index if selected else None
-    if plan and log:
-        log(f"System auto ({model.name}): {plan.placement}; "
-            f"{plan.image_gib:.1f} GiB image weights, "
-            f"{plan.available_gib:.1f} GiB free VRAM."
-            if plan.image_gib is not None and plan.available_gib is not None
-            else f"System auto ({model.name}): {plan.placement}.")
     loras = list(loras or [])
     if moss_dmd:
         prompt = dmd_adapter.strip_tag(prompt)
@@ -835,25 +816,52 @@ def generate(
         if log:
             log(f"MiniMax H3 Image pDMD 2-step LoRA enabled (strength {h3_pdmd_adapter.STRENGTH:g}, shift {flow_shift:g}, applied at runtime).")
 
-    # Placement. auto-fit laisse sd.cpp planifier la résidence de chaque module
-    # (prioritaire) ; sinon split d'encodeur sur un 2e GPU (ex. 1080 Ti). Les
-    # deux rendent toutes les cartes visibles (all_gpus) avec l'ordre CUDA par
-    # bus PCI — auto-fit parce que la RAM d'une autre carte est l'un de ses
-    # paliers, pas parce qu'il calculerait sur plusieurs.
+    automatic = prefs.get("system_mode") == "auto"
+    plan = None
+    if automatic:
+        # Plan for the peak (the second pass for native HD), after resolving
+        # all adapters. An explicit catalog choice always wins.
+        peak_w, peak_h = int(width), int(height)
+        if hires:
+            peak_w = max(peak_w, hires.target_width or int(width * hires.scale))
+            peak_h = max(peak_h, hires.target_height or int(height * hires.scale))
+        adapters = [_lora_file(name) for name, _ in loras if name]
+        plan = system_profile.plan_for_model(
+            model, {**files, "adapters": adapters}, prefs, sd_cli,
+            width=peak_w, height=peak_h, has_reference=bool(ref_image or init_image),
+            reference_count=len(references))
+    flags, gpu_index = ((plan.flags, plan.gpu_index) if plan else
+                        _resolved_flags(prefs))
+    if model.family == "minimax_h3_image":
+        flags = {**flags, "vae_tiling": True}
+    if plan and log:
+        log(f"System auto ({model.name}): {plan.placement}; "
+            f"{plan.image_gib:.1f} GiB image weights, "
+            f"{plan.available_gib:.1f} GiB free VRAM."
+            if plan.image_gib is not None and plan.available_gib is not None
+            else f"System auto ({model.name}): {plan.placement}.")
+
+    # Auto-fit is a memory strategy. Only an explicit encoder split needs
+    # multiple CUDA devices. Otherwise a free Pascal can steal RTX work.
     auto_fit = plan.auto_fit if plan else bool(prefs.get("auto_fit"))
     enc_gpu = None if plan else prefs.get("encoder_gpu_index")
     # La carte d'encodeur est écartée ICI, avant tout le reste : plusieurs
     # branches plus bas re-déduisent le split à partir de `enc_gpu`, et une
     # décision prise en aval leur échapperait. Le banc d'essai, lui, a le droit
     # de mesurer le placement qu'on refuse — c'est sa raison d'être.
-    slow_encoder = (not prefs.get("encoder_placement_forced")
+    slow_encoder = (not (prefs_override is not None and prefs.get("encoder_placement_forced"))
                     and encoder_gpu_too_slow(enc_gpu, gpu_index))
+    if enc_gpu is not None and enc_gpu != gpu_index:
+        cards = hardware.detect_gpus()
+        if cards and not any(g.index == enc_gpu for g in cards):
+            enc_gpu = None
+            prefs = {**prefs, "params_backend": "diffusion=cuda0,vae=cuda0,te=cpu"}
     if slow_encoder:
         if log:
             log(_SLOW_ENCODER_GPU)
         enc_gpu = None
     split_gpu = (not auto_fit) and enc_gpu is not None and enc_gpu != gpu_index
-    all_gpus = auto_fit or split_gpu
+    all_gpus = split_gpu
     if auto_fit:
         # Auto-fit gère lui-même la résidence : VRAM si ça tient, puis partage
         # temporel, RAM/disque et découpe des modules si nécessaire. On retire
@@ -881,7 +889,7 @@ def generate(
     if split_gpu and not params_backend:
         # En mono-GPU, CUDA_VISIBLE_DEVICES remappe la carte choisie en cuda0.
         # En split, toutes les cartes restent visibles et gardent leurs index.
-        g = (gpu_index if gpu_index is not None else 0) if split_gpu else 0
+        g = gpu_index if gpu_index is not None else 0
         params_backend = f"diffusion=cuda{g},vae=cuda{g},te=cuda{enc_gpu}"
 
     resolved_max_vram = (max_vram if max_vram is not None else
@@ -893,13 +901,17 @@ def generate(
     disable_prefetch = False
     flash_attn_mode = ""
     if model.family == "minimax_h3_image":
+        requested_placement = auto_fit, params_backend
         (flags, auto_fit, params_backend, resolved_max_vram,
          model_args, disable_prefetch, flash_attn_mode) = _h3_image_memory_guard(
             diffusion=diffusion, vae=vae, width=width, height=height,
             has_reference=bool(ref_image), gpu_index=gpu_index,
             flags=flags, auto_fit=auto_fit, params_backend=params_backend,
+            available_gib=plan.available_gib if plan else None,
             max_vram=resolved_max_vram, sd_cli=sd_cli, log=log,
         )
+        if measuring and not automatic and requested_placement != (auto_fit, params_backend):
+            raise sdcpp.EngineError("MiniMax H3 needs RAM offload at this resolution. Skipping incompatible placement.")
         if not auto_fit and not params_backend and flags.get("offload_to_cpu"):
             split_gpu = False
             all_gpus = False
@@ -917,7 +929,7 @@ def generate(
         cache_option = targeted.get("option") or ""
 
     linear_type = ""
-    if prefs.get("auto_optimize", True):
+    if automatic or prefs.get("auto_optimize", True):
         sel_gpu = next((g for g in hardware.detect_gpus() if g.index == gpu_index), None)
         if sel_gpu is None:
             sel_gpu = hardware.auto_profile().gpu
@@ -925,6 +937,11 @@ def generate(
             diffusion, sd_cli, _engine_build_number()
         ):
             linear_type = "dit=i8"
+
+    int8 = sage_attention.int8_requested(sd_cli, gpu_index, prefs, log)
+    sage = not int8 and sage_attention.requested(sd_cli, gpu_index, prefs, log)
+    if (automatic or params_backend == "diffusion=cuda0,vae=cuda0,te=cpu") and flags.get("diffusion_fa"):
+        flash_attn_mode = "on"
 
     req = GenRequest(
         diffusion_model=diffusion, vae=vae, model_path=model_path,
@@ -952,16 +969,7 @@ def generate(
         # Qwen 2.1. La projection légère autorise l'aperçu à CHAQUE pas.
         preview_method="tae" if tiny_path else "proj",
         preview_interval=1,
-        sage_attn=(
-            False
-            if sage_attention.int8_requested(sd_cli, gpu_index, prefs, log, all_gpus=auto_fit)
-            else sage_attention.requested(sd_cli, gpu_index, prefs, log, all_gpus=auto_fit)
-        ),
-        attn_type=(
-            "int8"
-            if sage_attention.int8_requested(sd_cli, gpu_index, prefs, None, all_gpus=auto_fit)
-            else ""
-        ),
+        sage_attn=sage, attn_type="int8" if int8 else "",
         flags=flags, gpu_index=gpu_index,
         encoder_gpu_index=enc_gpu if split_gpu else None,
         params_backend=params_backend,
@@ -978,105 +986,48 @@ def generate(
         linear_type=linear_type,
     )
     out = sdcpp.unique_output(model.family)
-    base_max_vram = req.max_vram
+    # For an explicit CPU encoder, move its weights too on the first pass.
+    h3 = model.family == "minimax_h3_image"
+    cpu_encoder = not h3 and not auto_fit and bool(flags.get("clip_on_cpu"))
+    if cpu_encoder:
+        req.params_backend = _te_on_cpu(params_backend)
+        req.max_vram = req.max_vram or sdcpp.max_vram_arg(sdcpp.MAX_VRAM_AUTO)
 
-    def _attempt(relief: bool) -> list[Path]:
-        nonlocal all_gpus
-        if relief and model.family == "minimax_h3_image":
-            # Under --offload-to-cpu, sd.cpp already evicts text encoder and VAE
-            # from VRAM (0 MB resident) before diffusion starts. Do NOT force
-            # --clip-on-cpu / --vae-on-cpu here: running 225 VAE tiles or
-            # Qwen3-VL-32B on CPU is ~50x slower and frees 0 MB during DiT.
-            # Instead, disable async prefetch + SageAttention workspace copies
-            # and tighten --max-vram and the attention chunk budget.
-            req.auto_fit = False
-            req.params_backend = ""
-            req.encoder_gpu_index = None
-            req.flags = {**flags, "offload_to_cpu": True, "vae_tiling": True}
-            req.disable_prefetch = True
-            req.sage_attn = False
-            req.attn_type = ""
-            req.model_args = ["minimax_h3_attn_chunk_budget=0.03125"]
-            req.max_vram = sdcpp.max_vram_arg(sdcpp.MAX_VRAM_AUTO,
-                                              spare_gib=_OOM_RELIEF_SPARE_GIB)
-            all_gpus = False
-            return _run_attempt()
-        if relief and auto_fit:
-            # Sous auto-fit, `--clip-on-cpu` ne sert à RIEN : le raccourci
-            # est effacé par `memory_args` (auto-fit décide seul du
-            # placement), et il désactiverait de toute façon auto-fit en
-            # amont puisqu'il se traduit par une affectation `--backend`.
-            # La reprise relancerait donc la commande qui vient d'échouer.
-            #
-            # Le levier prévu pour ce cas est le BUDGET. Une valeur négative
-            # se lit « mémoire libre moins tant de Gio » : en creusant la
-            # réserve, le planificateur descend d'un cran dans sa cascade
-            # (VRAM → RAM → autre carte → disque) au lieu de retenter le
-            # même placement. On écrase le budget précédent sans état d'âme :
-            # il vient de prouver qu'il ne passait pas.
-            req.flags = flags
-            req.params_backend = params_backend
-            req.max_vram = sdcpp.max_vram_arg(sdcpp.MAX_VRAM_AUTO,
-                                              spare_gib=_OOM_RELIEF_SPARE_GIB)
-            return _run_attempt()
-        req.flags = {**flags, "clip_on_cpu": True} if relief else flags
-        # Sortir l'encodeur du GPU demande DEUX choses : que son calcul parte
-        # sur le CPU (`--clip-on-cpu`) et que ses poids n'y restent pas
-        # résidents. Sans la seconde, la résidence explicite le ramène sur la
-        # carte et la reprise relance une commande identique à celle qui vient
-        # d'échouer — un rechargement complet du modèle pour rater pareil.
-        req.params_backend = (_te_on_cpu(params_backend)
-                              if relief else params_backend)
-        # Et un BUDGET, si l'utilisateur n'en avait pas posé. C'est l'autre
-        # moitié du problème, et souvent la seule qui compte : sans
-        # `--max-vram`, le moteur découpe son graphe sans cible et découvre au
-        # troisième segment qu'il ne tient pas. Sortir l'encodeur ne l'aide
-        # pas — l'encodeur a déjà fini de travailler quand la diffusion
-        # échoue. On ne touche pas à un budget CHOISI : celui-là est une
-        # décision, pas un défaut.
-        req.max_vram = (base_max_vram or
-                        sdcpp.max_vram_arg(sdcpp.MAX_VRAM_AUTO)) if relief \
-            else base_max_vram
-        return _run_attempt()
-
-    def _run_attempt() -> list[Path]:
-        cmd = sdcpp.build_gen_cmd(sd_cli, req, out)
-        sdcpp.run(cmd, log=log, gpu_index=gpu_index, all_gpus=all_gpus)
-        return sdcpp.collect_outputs(out, batch_count)
-
+    first_cmd = sdcpp.build_gen_cmd(sd_cli, req, out)
     try:
-        # Sous auto-fit la reprise n'est PAS « l'encodeur en RAM » mais un
-        # budget plus serré : partir directement en reprise dépenserait ce
-        # levier avant même d'avoir essayé le placement demandé.
-        paths = _attempt(
-            model.family != "minimax_h3_image" and not auto_fit and bool(flags.get("clip_on_cpu"))
-        )
+        sdcpp.run(first_cmd, log=log, gpu_index=gpu_index, all_gpus=all_gpus)
     except sdcpp.VramError:
-        # L'encodeur revenu sur le GPU de génération peut faire déborder une
-        # carte juste. Plutôt que de renvoyer l'utilisateur à ses réglages, on
-        # reprend une fois avec l'encodeur en RAM : plus lent que le GPU, mais
-        # toujours bien plus rapide qu'une Pascal, et ça ne coûte pas un octet
-        # de VRAM.
-        if model.family != "minimax_h3_image" and flags.get("clip_on_cpu") and not auto_fit:
+        if cpu_encoder or measuring:
+            raise
+        # A failed resident plan must release the image weights too. Moving
+        # just the encoder cannot free a diffusion workspace after encoding.
+        if h3 or auto_fit or automatic or params_backend == "diffusion=cuda0,vae=cuda0,te=cpu":
+            req.max_vram = sdcpp.retry_vram_arg(req.max_vram)
+            req.disable_prefetch = True
+            req.flags = {**flags, "vae_tiling": True}
+            if h3 or not auto_fit or "--max-vram" not in sdcpp.supported_options(sd_cli):
+                req.auto_fit = False
+                req.flags["offload_to_cpu"] = True
+                req.params_backend = ""
+                req.encoder_gpu_index = None
+                all_gpus = False
+            if h3:
+                req.sage_attn = False
+                req.attn_type = ""
+                req.model_args = ["minimax_h3_attn_chunk_budget=0.03125"]
+        else:
+            req.flags = {**flags, "clip_on_cpu": True}
+            req.params_backend = _te_on_cpu(params_backend)
+            req.max_vram = req.max_vram or sdcpp.max_vram_arg(sdcpp.MAX_VRAM_AUTO)
+        retry_cmd = sdcpp.build_gen_cmd(sd_cli, req, out)
+        if retry_cmd == first_cmd:
             raise
         if log:
-            if model.family == "minimax_h3_image":
-                log("↻ Not enough GPU memory for MiniMax H3 Image — retrying with RAM "
-                    "offload (--offload-to-cpu), no prefetch, Flash Attention only, "
-                    f"--max-vram -{_OOM_RELIEF_SPARE_GIB:g}, and smaller attention chunks.")
-            elif auto_fit:
-                log("↻ Not enough GPU memory — retrying with a tighter budget "
-                    f"(--max-vram -{_OOM_RELIEF_SPARE_GIB:g}), so automatic "
-                    "placement moves more weights out of the card.")
-            elif base_max_vram:
-                log("↻ Not enough GPU memory — retrying with the text encoder "
-                    "in RAM (--clip-on-cpu).")
-            else:
-                log("↻ Not enough GPU memory — retrying with a compute budget "
-                    "(--max-vram auto) so the engine can cut its graph to "
-                    "fit, and with the text encoder in RAM.")
-        paths = _attempt(True)
+            detail = "RAM offload and Flash Attention only" if h3 else "reduced memory use"
+            log(f"Not enough GPU memory. Retrying once with {detail} at the same resolution.")
+        sdcpp.run(retry_cmd, log=log, gpu_index=gpu_index, all_gpus=all_gpus)
 
+    paths = sdcpp.collect_outputs(out, batch_count)
     if paths and (target_w, target_h) != (width, height):
         _resize_minimax_outputs(paths, target_w, target_h)
     if save_prompt and paths:

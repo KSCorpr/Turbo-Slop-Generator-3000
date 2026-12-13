@@ -53,6 +53,13 @@ def _is_non_cuda_manifest(cli) -> bool:
     return False
 
 
+def sol_available(cli, gpu):
+    from .engine import sdcpp
+    return (gpu_supported(gpu) and cli is not None
+            and '--attn-type' in sdcpp.supported_options(cli)
+            and not _is_non_cuda_manifest(cli))
+
+
 def availability(cli, gpu_index=None, *, all_gpus=False):
     """GPU/CLI eligibility, not a benchmark or proof of compiled CUDA kernels."""
     from .engine import sdcpp

@@ -75,8 +75,8 @@ def _strategy_of(prefs: dict) -> str:
 def _apply_strategy_prefs(choice: str, gpu_idx) -> dict:
     """Traduit le choix en préférences (les trois stratégies s'excluent)."""
     gpus = hardware.detect_gpus()
-    sel = gpu_idx if gpu_idx is not None else (
-        max(gpus, key=lambda x: x.vram_gb).index if gpus else None)
+    selected = hardware.select_gpu(gpus, gpu_idx)
+    sel = selected.index if selected else None
     other = next((g.index for g in gpus if g.index != sel), None)
     split = (choice == "encoder") and sel is not None and other is not None
     return _save(
@@ -165,7 +165,8 @@ def _system_table(prefs: dict | None = None) -> str:
                          "Computed after download |")
             continue
         files = {"diffusion": image, "vae": vae,
-                 "enc": by_role.get("text_encoder")}
+                 "enc": by_role.get("text_encoder"), "t5xxl": by_role.get("t5xxl"),
+                 "clip_l": by_role.get("clip_l"), "uncond": by_role.get("uncond")}
         if tiny and tiny_mode != "off":
             files["taesd"] = tiny.path()
         plan = system_profile.plan_for_model(
@@ -394,6 +395,9 @@ def build_settings_tab():
             sage_refresh = gr.Button("Refresh acceleration support", size="sm")
             sage_status = gr.Markdown("", elem_id="sage-attention-status")
 
+        def refresh_acceleration():
+            return refresh_sage_support(), refresh_int8_support()
+
         def apply_sage_attention(value):
             available, reason = sage_attention.availability(
                 settings.find_sd_cli(), settings.generation_gpu_index(settings.load_prefs()))
@@ -419,10 +423,10 @@ def build_settings_tab():
                 if value else "CUDA INT8 Attention disabled."
             )
 
-        sage.input(apply_sage_attention, sage, sage_status, queue=False)
-        sage.input(refresh_int8_support, outputs=int8_attn, queue=False)
-        int8_attn.input(apply_int8_attention, int8_attn, sage_status, queue=False)
-        int8_attn.input(refresh_sage_support, outputs=sage, queue=False)
+        sage.input(apply_sage_attention, sage, sage_status, queue=False).then(
+            refresh_int8_support, outputs=int8_attn, queue=False)
+        int8_attn.input(apply_int8_attention, int8_attn, sage_status, queue=False).then(
+            refresh_sage_support, outputs=sage, queue=False)
         sage_refresh.click(refresh_sage_support, outputs=sage, queue=False)
         sage_refresh.click(refresh_int8_support, outputs=int8_attn, queue=False)
         settings_tab.select(refresh_sage_support, outputs=sage, queue=False)
@@ -464,7 +468,7 @@ def build_settings_tab():
         gpu = gr.Dropdown(
             label="Card used for generating",
             choices=[("Automatic (best card)", None)] + _gpu_choices(),
-            value=settings.generation_gpu_index(prefs), visible=multi_gpu,
+            value=settings.preferred_gpu_index(prefs), visible=multi_gpu,
             info=t("Automatic picks the largest card (preferring tensor cores "
                    "when VRAM ties). Set a card here only to override it."))
         with gr.Column(visible=prefs.get("system_mode", "auto") == "manual"
@@ -503,17 +507,30 @@ def build_settings_tab():
             "---\n### 🧪 When in doubt, measure\nThe app generates the **same "
             "image** {n} times per configuration (plus a first one thrown "
             "away, the time for everything to load) and keeps the median. It "
-            "changes **no setting**: it tells you which is fastest, then you "
-            "decide."
+            "changes **no setting**. If times overlap, the simpler profile wins. "
+            "Open Measurement details to choose the model and resolution."
         ).format(n=benchmark.MEASURED_RUNS))
         with gr.Row():
             bench_btn = gr.Button(t("⏱️ Measure on my machine"),
                                   variant="primary")
-            apply_bench = gr.Button(t("Apply the fastest"))
+            apply_bench = gr.Button(t("Apply recommended profile"))
             bench_stop = gr.Button(t("⏹️ Stop"), variant="stop")
         bench_status = gr.Markdown("")
         with gr.Accordion(t("Measurement details (log and report)"),
                           open=False):
+            with gr.Row():
+                bench_model = gr.Dropdown(
+                    [("Automatic (installed model)", "")] +
+                    [(m.name, m.id) for m in registry.load_base_models(prefs)
+                     if not m.defaults.get("requires_reference")],
+                    value="", label="Model to measure")
+                bench_size = gr.Dropdown(
+                    [(f"{n} × {n}", n) for n in (512, 1024, 1536)],
+                    value=1024, label="Benchmark resolution")
+            bench_pascal = gr.Checkbox(
+                value=False, visible=multi_gpu,
+                label="Also measure the encoder on a secondary GPU without Tensor Cores",
+                info="For comparison only. This placement cannot be applied automatically.")
             bench_file = gr.File(label="JSON report", interactive=False)
             bench_log = gr.Textbox(label="Test log", lines=10,
                                    autoscroll=True, elem_classes="log-box")
@@ -706,11 +723,11 @@ def build_settings_tab():
                                  "model." if choice == "auto" else
                                  "Saved manual system settings are active.")),
                     gr.update(value=priority), _bias_note(priority, p),
-                    gr.update(value=settings.generation_gpu_index(p)))
+                    gr.update(value=settings.preferred_gpu_index(p)))
 
         mode.change(_apply_mode, inputs=[mode],
                     outputs=[headline, model_plans, manual_controls, status,
-                             bias, bias_note, gpu]).then(refresh_sage_support, outputs=sage, queue=False)
+                             bias, bias_note, gpu]).then(refresh_acceleration, outputs=[sage, int8_attn], queue=False)
         refresh_plans.click(lambda: _system_table(), outputs=[model_plans])
 
         def _apply_bias(choice):
@@ -736,7 +753,7 @@ def build_settings_tab():
                     _system_table(p))
 
         gpu.input(_apply_gpu, inputs=[gpu, strategy, mode],
-                  outputs=[headline, status, model_plans]).then(refresh_sage_support, outputs=sage, queue=False)
+                  outputs=[headline, status, model_plans]).then(refresh_acceleration, outputs=[sage, int8_attn], queue=False)
 
         if multi_gpu:
             def _apply_strategy(choice, idx):
@@ -745,14 +762,14 @@ def build_settings_tab():
                         _said(_OK + t(_STRATEGY_SAID[choice])),
                         _system_table(p))
 
-            strategy.change(_apply_strategy, inputs=[strategy, gpu],
+            strategy.input(_apply_strategy, inputs=[strategy, gpu],
                             outputs=[headline, status, model_plans])
 
             def _apply_tools_gpu(v):
                 _save(text_gpu_index=v)
                 return _said(_OK + t("Image → prompt card saved."))
 
-            tools_gpu.change(_apply_tools_gpu, inputs=[tools_gpu],
+            tools_gpu.input(_apply_tools_gpu, inputs=[tools_gpu],
                              outputs=[status])
 
         # ---- Expert : chaque contrôle s'applique seul --------------------- #
@@ -782,9 +799,26 @@ def build_settings_tab():
                    cache_mode, cache_opt, conv_diff, conv_vae, max_vram,
                    max_ram, stream_layers]
         for comp in _expert:
-            comp.change(_apply_expert, inputs=_expert,
+            comp.input(_apply_expert, inputs=_expert,
                         outputs=[headline, bias_note, expert_status, mode,
                                  model_plans])
+
+        def _sync_profile():
+            # A subsequent edit submits the entire form. Keep it in sync
+            # without having programmatic changes re-save stale preferences.
+            p = settings.load_prefs()
+            f = p.get("flags", {})
+            return (settings.preferred_gpu_index(p), _strategy_of(p),
+                    p.get("text_gpu_index"), p.get("quant") or "auto",
+                    p.get("enc_quant") or "auto", f.get("diffusion_fa", True),
+                    f.get("offload_to_cpu", True), f.get("vae_tiling", True),
+                    f.get("clip_on_cpu", False), f.get("vae_on_cpu", False),
+                    p.get("cache_mode", ""), p.get("cache_option", ""),
+                    bool(p.get("conv_direct_diffusion")), bool(p.get("conv_direct_vae")),
+                    p.get("max_vram", ""), p.get("max_ram", ""),
+                    bool(p.get("stream_layers")), *refresh_acceleration())
+
+        _profile_widgets = [gpu, strategy, tools_gpu, *_expert, sage, int8_attn]
 
         # ---- Theme, accounts ---------------------------------------------- #
         def _apply_download_limit(value):
@@ -818,14 +852,20 @@ def build_settings_tab():
             rows = [r for r in data.get("results", []) if r.get("ok")]
             if not rows:
                 return t("❌ No configuration could be measured (see the log).")
-            lines = [f"- **{r['label']}** — {r['seconds']:.2f} s "
-                     f"(± {r.get('spread_seconds', 0):.2f} s)" for r in rows]
-            best = data.get("recommended_mode") or data.get("fastest_model")
-            head = t("✅ Median over {n} runs · fastest: **{best}**"
-                     ).format(n=data.get("measured_runs", "?"), best=best)
-            return head + "\n" + "\n".join(lines)
+            lines = []
+            for r in rows:
+                delta = r.get("peak_vram_gb_over_baseline", {})
+                vram = ", ".join(f"GPU {k} +{v:.2f} GiB" for k, v in delta.items())
+                lines.append(f"- **{r['label']}** — {r['seconds']:.2f} s "
+                             f"(range {r.get('spread_seconds', 0):.2f} s)"
+                             + (f" · sampled peak {vram}" if vram else "")
+                             + ("" if r.get("eligible", True) else " · comparison only"))
+            best = next((r["label"] for r in rows if r["key"] == data.get("recommended_mode")), "none")
+            size = " × ".join(map(str, data["requested_size"]))
+            return (f"{data['model_id']} · {size} requested · median of {data['measured_runs']} runs"
+                    f" · recommended **{best}**\n\n" + "\n".join(lines))
 
-        def _do_bench():
+        def _do_bench(model_id, size, include_pascal):
             """Diffuse le journal au fil de l'eau.
 
             Rendre le résultat d'un bloc à la fin laisserait l'interface muette
@@ -838,6 +878,7 @@ def build_settings_tab():
             def worker():
                 try:
                     state["path"] = benchmark.run_hardware_benchmark(
+                        model_id=model_id or None, size=int(size), include_pascal=include_pascal,
                         log=q.put, cancel=_bench_stop.is_set)
                 except Exception as exc:  # noqa: BLE001
                     state["err"] = exc
@@ -866,7 +907,8 @@ def build_settings_tab():
                    str(path), tail)
 
         _bench_evt = bench_btn.click(
-            _do_bench, outputs=[bench_status, bench_file, bench_log], **widgets.GPU_QUEUE)
+            _do_bench, inputs=[bench_model, bench_size, bench_pascal],
+            outputs=[bench_status, bench_file, bench_log], **widgets.GPU_QUEUE)
 
         def _cancel_bench() -> str:
             # On POSE le drapeau au lieu de tuer le fil : la génération en
@@ -888,10 +930,11 @@ def build_settings_tab():
                 return gr.update(), _said(f"❌ {exc}"), gr.update(), gr.update()
             return (_headline(), _said(_OK + t(
                 "Measured configuration applied: **{mode}**.").format(
-                    mode=mode)), gr.update(value="manual"), _system_table())
+                    mode=mode)), gr.update(value=settings.load_prefs()["system_mode"]), _system_table())
 
         apply_bench.click(_apply_report, inputs=[bench_file],
-                          outputs=[headline, status, mode, model_plans])
+                          outputs=[headline, status, mode, model_plans]).then(
+                              _sync_profile, outputs=_profile_widgets, queue=False)
 
         def _system_report():
             return (diagnostics.summary_markdown(),
@@ -919,4 +962,4 @@ def build_settings_tab():
             _btn.click(_apply_machine_preset(_preset.key, _preset.label,
                                              _preset.summary),
                        outputs=[headline, gpu, strategy, preset_status, mode,
-                                model_plans]).then(refresh_sage_support, outputs=sage, queue=False)
+                                model_plans]).then(_sync_profile, outputs=_profile_widgets, queue=False)
