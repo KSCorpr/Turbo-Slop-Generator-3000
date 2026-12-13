@@ -1125,5 +1125,15 @@ def unique_output(prefix: str, ext: str = "png") -> Path:
 def collect_outputs(output: Path, batch_count: int) -> list[Path]:
     if batch_count <= 1 and output.is_file():
         return [output]
-    found = sorted(output.parent.glob(f"{output.stem}_*{output.suffix}"))
-    return found or ([output] if output.is_file() else [])
+    # Some builds keep the first image at the requested path and number
+    # subsequent images. Others number the entire batch. Keep seeds aligned.
+    found = list(output.parent.glob(f"{output.stem}_*{output.suffix}"))
+
+    def batch_order(path):
+        suffix = path.stem[len(output.stem) + 1:]
+        return (0, int(suffix)) if suffix.isdecimal() else (1, suffix)
+
+    found.sort(key=batch_order)
+    if output.is_file() and len(found) < batch_count:
+        found.insert(0, output)
+    return found

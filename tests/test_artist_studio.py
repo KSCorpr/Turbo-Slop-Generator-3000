@@ -81,6 +81,37 @@ class ArtistStudio(unittest.TestCase):
             diff, text, _ = registry.get_base_model(model.id, manual).components
             self.assertEqual((diff.quant, text.quant), ("Q4_K_M", "Q5_K_M"))
 
+    def test_real_klein_command_and_numbered_outputs_for_both_machines(self):
+        for cards, profile, quant in (((GTX, RTX), "home", "Q8_0"), ((OFFICE,), "office", "Q6_K")):
+            self.cards.return_value = cards
+            _save(**hardware.studio_profile(profile))
+            for component in studio.model_for("flux2-klein-4b").components:
+                w = settings.model_repo_dir(component.repo) / component.requested()
+                w.parent.mkdir(parents=True, exist_ok=True)
+                w.write_bytes(b"fixture")
+
+            def run(cmd, *, log, gpu_index, all_gpus):
+                self.assertEqual(gpu_index, cards[-1].index)
+                self.assertFalse(all_gpus)
+                self.assertIn(quant, cmd[cmd.index("--diffusion-model") + 1])
+                self.assertIn("Qwen3-4B-Q6_K", cmd[cmd.index("--llm") + 1])
+                self.assertEqual(cmd[cmd.index("-b") + 1], "4")
+                self.assertEqual(cmd[cmd.index("--steps") + 1], "4")
+                self.assertTrue(Path(cmd[cmd.index("-r") + 1]).is_file())
+                out = Path(cmd[cmd.index("-o") + 1])
+                for i in range(4):
+                    target = (out if i == 0 and profile == "home"
+                              else out.with_name(f"{out.stem}_{i+1}.png"))
+                    target.write_bytes(self.image.read_bytes())
+
+            with patch.object(sdcpp, "run", side_effect=run):
+                paths, proof, _ = studio.render("Villa", self.image, "square", "draft", "flux2-klein-4b",
+                                                "none", 4, 97, log=lambda _: None)
+            self.assertTrue(proof.is_file())
+            self.assertEqual(len(paths), 4)
+            for i, path in enumerate(paths):
+                self.assertIn(f"Seed: {97+i}", Path(path).with_suffix(".txt").read_text(encoding="utf-8"))
+
     def test_variations_share_one_call_and_keep_the_originals(self):
         def generate(**kw):
             self.assertEqual((kw["steps"], kw["batch_count"], kw["seed"]), (4, 4, 65))

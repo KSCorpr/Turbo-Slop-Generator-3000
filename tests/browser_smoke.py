@@ -178,14 +178,16 @@ def main():
                     "krea2-turbo": "Krea 2 Turbo", "krea2-realism": "Krea 2 Realism",
                 }
                 def open_tab(title, nav="model-nav"):
-                    # Narrow screens move trailing tabs into Gradio's overflow menu.
-                    tab = page.get_by_role("tab", name=title, exact=True)
-                    if tab.count() or not page.locator(f"#{nav} .overflow-menu > button").first.is_visible():
-                        tab.click()
-                    else:
-                        menu = page.locator(f"#{nav} .overflow-menu").first
+                    # Gradio re-measures the row when its parent is revealed.
+                    # A menu entry can become a regular tab during that layout.
+                    row = page.locator(f"#{nav} > .tab-wrapper")
+                    expect(row).to_be_visible()
+                    tab = row.get_by_role("tab", name=title, exact=True)
+                    menu = row.locator(".overflow-menu")
+                    item = menu.get_by_role("button", name=title, exact=True)
+                    if not tab.is_visible() and menu.get_by_text(title, exact=True).count():
                         menu.locator("button").first.click()
-                        menu.get_by_text(title, exact=True).click()
+                    tab.or_(item).first.click()
 
                 preset_checks = 0
                 for model in registry.load_base_models({}):
