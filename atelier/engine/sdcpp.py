@@ -285,7 +285,8 @@ def memory_args(sd_cli: Path | None, req: "GenRequest") -> list[str]:
     if use_modern_fa:
         args += ["--flash-attn", req.flash_attn_mode]
     elif unified_fa:
-        mode = {"on": "flash", "": "diffusion=flash"}.get(req.flash_attn_mode, req.flash_attn_mode)
+        mode = {"on": "flash", "": "diffusion=flash",
+                "off,diffusion=on": "diffusion=flash"}.get(req.flash_attn_mode, req.flash_attn_mode)
         args += ["--attn-type", mode]
     # Emit quantized diffusion attention AFTER flash-attn flags: in sd.cpp
     # PR #2547, repeated --attn-type / --flash-attn / --diffusion-fa / --sage-attn
@@ -637,6 +638,7 @@ class VideoRequest:
     vae: Path | None = None
     audio_vae: Path | None = None
     text_encoder: Path | None = None
+    t5xxl: Path | None = None
     llm_vision: Path | None = None
     embeddings_connectors: Path | None = None
     prompt: str = ""
@@ -676,9 +678,9 @@ class VideoRequest:
 
 
 def build_vid_gen_cmd(sd_cli: Path, req: VideoRequest, output: Path) -> list[str]:
-    """Build an `sd-cli --mode vid_gen` command for video+audio models (MiniMax H3)."""
+    """Build a native vid_gen command for H3 or Wan."""
     refs = _ref_list(req.ref_image)
-    _require(req.diffusion_model, req.vae, req.audio_vae, req.text_encoder,
+    _require(req.diffusion_model, req.vae, req.audio_vae, req.text_encoder, req.t5xxl,
              req.llm_vision, req.embeddings_connectors,
              req.init_image, req.end_image, *refs)
     known = supported_options(sd_cli)
@@ -692,6 +694,8 @@ def build_vid_gen_cmd(sd_cli: Path, req: VideoRequest, output: Path) -> list[str
         cmd += ["--audio-vae", str(req.audio_vae)]
     if req.text_encoder:
         cmd += ["--llm", str(req.text_encoder)]
+    if req.t5xxl:
+        cmd += ["--t5xxl", str(req.t5xxl)]
     if req.llm_vision:
         cmd += ["--llm_vision", str(req.llm_vision)]
     if req.embeddings_connectors and "--embeddings-connectors" in known:
@@ -714,6 +718,8 @@ def build_vid_gen_cmd(sd_cli: Path, req: VideoRequest, output: Path) -> list[str
     if req.sigmas:
         if "--sigmas" not in known:
             raise EngineError("This video preset needs a newer sd.cpp engine with --sigmas. Run update.bat.")
+        if req.t5xxl:
+            cmd += ["--steps", str(int(req.steps))]
         cmd += ["--sigmas", req.sigmas]
     else:
         cmd += ["--steps", f"{int(req.steps)}"]
@@ -1119,5 +1125,15 @@ def unique_output(prefix: str, ext: str = "png") -> Path:
 def collect_outputs(output: Path, batch_count: int) -> list[Path]:
     if batch_count <= 1 and output.is_file():
         return [output]
-    found = sorted(output.parent.glob(f"{output.stem}_*{output.suffix}"))
-    return found or ([output] if output.is_file() else [])
+    # Some builds keep the first image at the requested path and number
+    # subsequent images. Others number the entire batch. Keep seeds aligned.
+    found = list(output.parent.glob(f"{output.stem}_*{output.suffix}"))
+
+    def batch_order(path):
+        suffix = path.stem[len(output.stem) + 1:]
+        return (0, int(suffix)) if suffix.isdecimal() else (1, suffix)
+
+    found.sort(key=batch_order)
+    if output.is_file() and len(found) < batch_count:
+        found.insert(0, output)
+    return found

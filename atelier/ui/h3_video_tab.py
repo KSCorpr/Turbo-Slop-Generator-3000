@@ -7,10 +7,7 @@ distilled video VAE, auto-fit RAM offloading, and attention chunk budgeting.
 """
 from __future__ import annotations
 
-import queue
 import tempfile
-import threading
-from collections import deque
 from pathlib import Path
 
 import gradio as gr
@@ -21,6 +18,7 @@ from .. import settings
 from ..engine import h3_video as engine
 from ..engine import sdcpp
 from . import widgets
+from .widgets import stream_result as _stream_runner
 
 
 def _status_text(
@@ -44,50 +42,6 @@ def _status_text(
         f"⚠️ **Missing components ({', '.join(missing)})** — click "
         "**Install / download selected H3 Video pack** to fetch them (shared H3 Image encoders are reused automatically)."
     )
-
-
-def _stream_runner(fn):
-    messages: "queue.Queue[str | None]" = queue.Queue()
-    result: dict = {}
-
-    def worker():
-        try:
-            result["value"] = fn(messages.put)
-        except Exception as exc:  # noqa: BLE001
-            result["error"] = str(exc)
-        finally:
-            messages.put(None)
-
-    thread = threading.Thread(target=worker, daemon=True)
-    thread.start()
-    lines: deque[str] = deque(maxlen=200)
-    yield "Working…", None, ""
-    done = False
-    while not done:
-        try:
-            item = messages.get(timeout=0.3)
-        except queue.Empty:
-            continue
-        if item is None:
-            done = True
-        else:
-            lines.append(item)
-        for _ in range(200):
-            try:
-                item = messages.get_nowait()
-            except queue.Empty:
-                break
-            if item is None:
-                done = True
-                break
-            lines.append(item)
-        if not done:
-            yield "Working…", None, "\n".join(lines)
-    thread.join()
-    if "error" in result:
-        yield "Failed: " + result["error"], None, "\n".join(lines)
-    else:
-        yield "Completed.", result.get("value"), "\n".join(lines)
 
 
 def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:

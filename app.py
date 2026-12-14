@@ -9,7 +9,6 @@ Toolkit (profondeur, détourage, SAM, upscale) · Outpaint · Image → 3D · R�
 from __future__ import annotations
 
 import argparse
-import html
 import os
 import sys
 import warnings
@@ -218,11 +217,13 @@ _quiet_connection_reset()
 
 from atelier import APP_NAME, __version__, hardware, i18n, net, settings
 from atelier.ui.convert_tab import build_convert_tab
+from atelier.ui.fastwan_tab import build_fastwan_tab
 from atelier.ui.generate_tab import build_generative_tab
 from atelier.ui.library_tab import build_library_tab
 from atelier.ui.manage_tab import build_manage_tab
 from atelier.ui.png_style_tab import build_png_style_tab
 from atelier.ui.h3_video_tab import build_h3_video_tab
+from atelier.ui.profile_bar import build_profile_bar
 from atelier.ui.settings_tab import build_settings_tab
 from atelier.ui.threed_tab import build_threed_tab
 from atelier.ui.theme import CSS, SHORTCUTS, theme
@@ -261,6 +262,22 @@ def presentation() -> dict:
             "head": _head_for(prefs.get("theme", "light"))}
 
 
+class StudioBlocks(gr.Blocks):
+    """Keep distinct API schemas and omit redundant copies in the startup JSON."""
+
+    def get_config_file(self):
+        config = super().get_config_file()
+        # Gradio falls back to api_info for both directions. Repeating large
+        # Image and Gallery schemas three times slows every first page load.
+        for component in config.get("components", ()):
+            schema = component.get("api_info")
+            if schema:
+                for key in ("api_info_as_input", "api_info_as_output"):
+                    if component.get(key) == schema:
+                        component.pop(key)
+        return config
+
+
 def build_app() -> gr.Blocks:
     settings.ensure_dirs()
     settings.configure_hf_env()
@@ -268,27 +285,9 @@ def build_app() -> gr.Blocks:
     sd_cli = settings.find_sd_cli()
     # Thème / CSS / <head> ne se posent plus ici : voir presentation(),
     # passé à launch().
-    with gr.Blocks(title=f"{APP_NAME} {__version__}", analytics_enabled=False,
-                   fill_width=True) as demo:
-        # En-tête sur une ligne : titre, sous-titre, puis une pastille qui dit
-        # sur QUOI ça tourne. C'est l'information qu'on veut avoir sous les yeux
-        # en permanence quand on choisit une résolution ou un facteur d'upscale
-        # — pas enfouie dans Réglages.
-        _subtitle = i18n.t("Local image generation")
-        if gpus:
-            gpu_index = settings.generation_gpu_index(settings.load_prefs())
-            selected_gpu = next((gpu for gpu in gpus if gpu.index == gpu_index), None)
-            gpu = selected_gpu or max(gpus, key=lambda card: card.vram_gb)
-            _chip = (f"<span class='chip ok'>{html.escape(gpu.name)} · "
-                     f"{gpu.vram_gb:.0f} GB</span>")
-        else:
-            _chip = (f"<span class='chip warn'>{i18n.t('mode CPU')}</span>")
-        gr.HTML(
-            "<div id='atelier-header'><div class='studio-brand'>"
-            "<span class='studio-mark' aria-hidden='true'>TS</span>"
-            "<div><h1>TURBO SLOP <span>3000</span></h1>"
-            f"<p class='sub'>{_subtitle} · v{__version__}</p></div></div>"
-            f"<div class='studio-hardware'><span class='local-label'>LOCAL STUDIO</span>{_chip}</div></div>")
+    with StudioBlocks(title=f"{APP_NAME} {__version__}", analytics_enabled=False,
+                      fill_width=True) as demo:
+        profile_bar = build_profile_bar()
 
         # Alertes de démarrage : UN bandeau compact, pas un empilement. Deux
         # blocs Markdown pleine largeur coûtaient une centaine de pixels du
@@ -354,6 +353,7 @@ def build_app() -> gr.Blocks:
                     build_unlimited_svg_tab()
                     build_png_style_tab()
                     build_h3_video_tab()
+                    build_fastwan_tab()
                     build_threed_tab(pending_3d=pending_3d, tabs=tabs,
                                      parent_tabs=tool_tabs)
                     build_kandinsky_sr_tab()
@@ -365,7 +365,7 @@ def build_app() -> gr.Blocks:
 
             with gr.Tab("System", id="system"):
                 with gr.Tabs():
-                    build_settings_tab()
+                    build_settings_tab(profile_bar)
                     build_manage_tab()
                     build_convert_tab()
 

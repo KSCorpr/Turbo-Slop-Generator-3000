@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import gradio as gr
 
+from tests.weight_fixtures import sparse_truncate
 from atelier import model_catalog, moss_dmd, registry, settings, system_profile, hardware
 from atelier.engine import generate, sdcpp
 from atelier.ui import generate_tab
@@ -36,7 +37,7 @@ class MossDMDTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("wb") as stream:
             stream.write(struct.pack("<Q", len(raw)) + raw)
-            stream.truncate(len(raw) + 8 + payload)
+            sparse_truncate(stream, len(raw) + 8 + payload)
         self.stack.enter_context(patch.object(moss_dmd, "FILE_SIZE", path.stat().st_size))
         return path
 

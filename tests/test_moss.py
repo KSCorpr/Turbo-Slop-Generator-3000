@@ -9,6 +9,7 @@ from unittest.mock import patch
 import gradio as gr
 from PIL import Image
 
+from tests.weight_fixtures import sparse_truncate
 from atelier import benchmark, downloader, hardware, registry, sampling, settings, system_profile
 from atelier.engine import generate, sdcpp
 from atelier.ui import generate_tab
@@ -42,7 +43,7 @@ class MossTests(unittest.TestCase):
         with path.open("wb") as stream:
             stream.write(b"test weight")
             if size:
-                stream.truncate(size)  # sparse files, no downloaded multi-GB weights
+                sparse_truncate(stream, size)  # sparse files, no downloaded multi-GB weights
         return path
 
     def install_all(self):

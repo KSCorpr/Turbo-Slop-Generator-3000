@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.weight_fixtures import sparse_truncate
 from atelier import hardware, registry, settings, system_profile
 from atelier.engine import generate, sdcpp
 
@@ -16,7 +17,7 @@ PASCAL = hardware.Gpu(0, "GTX 1080 Ti", 11.0, "pascal", False)
 
 def weight(path, gib):
     with open(path, "wb") as fh:
-        fh.truncate(int(gib * 1024 ** 3))  # sparse: no multi-GB download
+        sparse_truncate(fh, int(gib * 1024 ** 3))  # sparse: no multi-GB download
     return path
 
 

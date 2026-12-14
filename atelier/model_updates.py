@@ -124,6 +124,10 @@ def discover():
     for root, repo, revision in _roots():
         for path in _files(root):
             add(path, repo, path.relative_to(root).as_posix(), revision)
+    from . import fastwan
+    for spec in fastwan.WEIGHTS.values():
+        if spec.path().is_file():
+            add(spec.path(), spec.repo, spec.filename, spec.revision)
     # Kandinsky SR / PBR / Unlimited-SVG use nested repo paths, whereas the DMD LoRA is renamed.
     from . import kandinsky_sr, moss_dmd, pbr, unlimited_svg
     for filename in kandinsky_sr.FILES:
@@ -162,9 +166,9 @@ def discover():
         else:
             add(path, entry["repo"], entry["filename"], entry["revision"], local_modified=True)
             entries[str(path.resolve())].pop("etag", None)
-    retired_roots = [settings.model_repo_dir(repo) for repo in RETIRED_REPOS]
+    retired_roots = [settings.model_repo_dir(repo).resolve() for repo in RETIRED_REPOS]
     for path in [*model_store.weight_files(), *(_files(settings.LORA_DIR) or [])]:
-        if any(path.is_relative_to(root) for root in retired_roots):
+        if any(path.resolve().is_relative_to(root) for root in retired_roots):
             continue
         if path.suffix.lower() in model_store.WEIGHTS and str(path.resolve()) not in entries:
             entries[str(path.resolve())] = dict(path=str(path.resolve()), repo=None, filename=path.name)

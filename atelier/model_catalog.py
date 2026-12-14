@@ -8,6 +8,7 @@ import sys
 from . import (
     addons,
     downloader,
+    fastwan,
     h3_image_fidelity,
     h3_image_pdmd,
     krea_distill,
@@ -93,6 +94,11 @@ def packages(prefs=None):
         Package("addon:comfyui-backend", "ComfyUI backend · local inference server", "Toolkit",
                 "Managed isolated ComfyUI + ComfyUI-GGUF runtime for Settings → Generation backend. "
                 "Keeps models cached in RAM/VRAM between runs and shares Turbo-Slop's models/ folder."),
+        Package(fastwan.PACKAGE, "FastWan 2.2 · 5B FullAttn", "Video & 3D",
+                "Tools & 3D → FastWan 2.2 Video. Three-step text or image animation via sd.cpp. "
+                "The two versions share UMT5 Q8 and the Wan 2.2 VAE (7.45 GB combined). "
+                "The complete pack is about 11.7 GB for Q6 or 12.9 GB for Q8.",
+                fastwan.VARIANTS),
         Package("video:minimax-h3", "MiniMax H3 Video & HyperFlow Flash", "Video & 3D",
                 "Synchronized 24 fps video + stereo audio via native sd-cli (--mode vid_gen). "
                 "HyperFlow H3 Flash Q4_K_M (9.05 GB, 4-8 steps) + Sol-H3-VAE (1.99 GB) + shared H3 encoder "
@@ -171,6 +177,8 @@ def ready(key, variant=None):
     if key == "addon:comfyui-backend":
         from .engine import comfy_backend
         return comfy_backend.is_managed_installed()
+    if key == fastwan.PACKAGE:
+        return fastwan.ready(variant)
     if key == "video:minimax-h3":
         from . import h3_video
         return h3_video.ready(variant)
@@ -235,6 +243,8 @@ def install(key, variant=None, log=print):
             h3_image_pdmd.install(log)
         elif key.startswith("taesd:"):
             taesd.install(key[6:], log)
+        elif key == fastwan.PACKAGE:
+            fastwan.verified(variant, download=True, check=JOB.check, log=log)
         elif key == "video:minimax-h3":
             from . import h3_video
             h3_video.download_pack(diffusion_key=variant, log=log)

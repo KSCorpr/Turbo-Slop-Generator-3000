@@ -741,7 +741,7 @@ def clean_obsolete_artifacts(root: Path | None = None) -> int:
 
 def _expected_model_dirs() -> set[str]:
     """Model directories used by the current generation and tool catalog."""
-    from atelier import addons, h3_video, registry, settings, taesd
+    from atelier import addons, fastwan, h3_video, registry, settings, taesd
     prefs = settings.load_prefs()
     repos: set[str] = set()
     for m in registry.load_base_models(prefs):
@@ -753,6 +753,8 @@ def _expected_model_dirs() -> set[str]:
         if isinstance(entry, dict) and entry.get("repo"):
             repos.add(entry["repo"])
     repos.update(spec.repo for spec in taesd.SPECS.values())
+    # FastWan 2.2 5B FullAttn weights (shared UMT5 Q8 + Wan 2.2 VAE).
+    repos.update(w.repo for w in fastwan.WEIGHTS.values())
     # MiniMax H3 Video & HyperFlow Flash weights + learned 3D upscaler.
     for table in (h3_video.DIFFUSION_VARIANTS, h3_video.ENCODER_VARIANTS,
                   h3_video.VIDEO_VAE_VARIANTS, h3_video.HIRES_UPSCALER_VARIANTS,

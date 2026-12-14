@@ -8,6 +8,7 @@ from unittest.mock import patch
 import gradio as gr
 from PIL import Image, PngImagePlugin
 
+from tests.weight_fixtures import sparse_truncate
 from atelier import downloader, generation_weights, hardware, model_catalog, registry, settings
 from atelier.engine import generate, sdcpp
 from atelier.ui import generate_tab
@@ -213,9 +214,9 @@ class MiniMaxH3ImageTests(unittest.TestCase):
     def _make_realistic_h3_weights(self) -> None:
         # Sparse files matching the real W4A8 diffusion (~12.5 GiB) + FP16 VAE (~1.17 GiB).
         with open(self.files["diffusion"], "wb") as f:
-            f.truncate(int(12.5 * 1024 ** 3))
+            sparse_truncate(f, int(12.5 * 1024 ** 3))
         with open(self.files["vae"], "wb") as f:
-            f.truncate(int(1.17 * 1024 ** 3))
+            sparse_truncate(f, int(1.17 * 1024 ** 3))
 
     def test_4mp_and_16mp_vram_guard_on_11gb_and_12gb_gpus(self):
         self._make_realistic_h3_weights()

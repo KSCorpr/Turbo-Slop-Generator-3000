@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import gradio as gr
 
+from tests.weight_fixtures import sparse_truncate
 from atelier import downloader, kromoss, model_catalog, registry, settings
 from atelier.engine import generate, sdcpp
 from atelier.ui import generate_tab
@@ -39,7 +40,7 @@ class KromossTests(TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("wb") as stream:
             stream.write(struct.pack("<Q", len(raw)) + raw)
-            stream.truncate(size)
+            sparse_truncate(stream, size)
         self.stack.enter_context(patch.object(kromoss, "FILE_SIZE", size))
         return path
 

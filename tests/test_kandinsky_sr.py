@@ -11,6 +11,7 @@ from unittest.mock import patch
 import gradio as gr
 from PIL import Image
 
+from tests.weight_fixtures import sparse_truncate
 from atelier import addons, inventory, kandinsky_sr as artifacts, model_catalog, settings
 from atelier.engine import kandinsky_sr
 from atelier.engine.local_jobs import LocalJob
@@ -45,7 +46,7 @@ class KandinskySRTests(unittest.TestCase):
             dest = artifacts.model_dir() / filename
             dest.parent.mkdir(parents=True, exist_ok=True)
             with open(dest, "wb") as fh:
-                fh.truncate(size)
+                sparse_truncate(fh, size)
         (root / "installed.json").write_text(
             json.dumps({"commit": artifacts.SOURCE_COMMIT, "revision": artifacts.MODEL_REVISION}),
             encoding="utf-8",
@@ -84,7 +85,7 @@ class KandinskySRTests(unittest.TestCase):
             dest = Path(local_dir) / filename
             dest.parent.mkdir(parents=True, exist_ok=True)
             with open(dest, "wb") as fh:
-                fh.truncate(artifacts.FILES[filename])
+                sparse_truncate(fh, artifacts.FILES[filename])
             return str(dest)
 
         with patch.object(setup_media, "environment", return_value=py), \
