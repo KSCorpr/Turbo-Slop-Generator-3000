@@ -81,9 +81,10 @@ def packages(prefs=None):
                                    "INT8 ConvRot). Select pDMD fast (Euler, 2 steps) in Images → MiniMax H3 Image.")] + [Package("tool:"+key,name,"Toolkit",note) for key,name,note in toolkit] + [
         Package("addon:sam2","SAM 2.1 small","Toolkit","Click-to-cutout segmentation (~184 MB checkpoint)."),
         Package("addon:kandinsky-sr", "Kandinsky ImageSR 2.0 · 1-step upscaler", "Toolkit",
-                "Prompt-free 5B one-step diffusion upscaler (×2 / ×4) by Kandinsky Lab (MIT + Apache-2.0 FLUX.1 VAE). "
-                "1024 px Hanning-blended tiles with calibrated creativity 0–8 and automatic sequential offload "
-                "for 11–12 GB GPUs. Isolated Diffusers 0.41+ runtime + 10.42 GB of pinned weights."),
+                "Prompt-free one-step diffusion upscaler & ×1 enhancer by Kandinsky Lab (MIT + Apache-2.0 FLUX.1 VAE). "
+                "Recommended: Native sd.cpp GGUF Q8_0 (4.1 GB · 100% VRAM on 11–12 GB GPUs · 43.14 dB PSNR · ×1/×2/×4 · no Torch venv). "
+                "Legacy Diffusers BF16 (10.4 GB) remains available as an optional variant.",
+                _kandinsky_sr_variants()),
         Package("addon:pbr", "PBR Maps AI · Marigold IID + Normals", "Toolkit",
                 "Optional AI PBR decomposition (de-lit Albedo, Roughness, Metallic, Normals) via public "
                 "Marigold FP16 pipelines (~4.31 GB deduplicated). Fast analytical PBR works without installing this."),
@@ -118,6 +119,11 @@ def _h3_video_variants():
     return h3_video.catalog_variants()
 
 
+def _kandinsky_sr_variants():
+    from . import kandinsky_sr
+    return kandinsky_sr.CATALOG_VARIANTS
+
+
 def get(key):
     return next((p for p in packages() if p.id == key), None)
 
@@ -140,6 +146,7 @@ def ready(key, variant=None):
     p = get(key)
     if not p:
         return False
+    raw_variant = variant
     variant = variant or (p.variants[0][1] if p.variants else None)
     if p.variants and variant not in {v for _,v in package_variants(p)}:
         return False
@@ -167,7 +174,9 @@ def ready(key, variant=None):
         return bool(getattr(tools,name+"_is_installed")())
     if key == "addon:kandinsky-sr":
         from . import kandinsky_sr
-        return kandinsky_sr.ready()
+        if raw_variant is None:
+            return kandinsky_sr.any_ready()
+        return kandinsky_sr.gguf_ready() if variant == "gguf" else kandinsky_sr.ready()
     if key == "addon:pbr":
         from . import pbr
         return pbr.ready()
@@ -226,6 +235,8 @@ def install(key, variant=None, log=print):
     p=get(key)
     if p is None or key.startswith("image:"):
         raise ValueError("Choose a toolkit/media package; image weights use their dedicated controls.")
+    if key == "addon:kandinsky-sr" and variant is None:
+        variant = "gguf"
     _variant(p,variant)
     command=None
     with JOB.session(), transfers.cancel_scope(JOB.check):
@@ -248,6 +259,9 @@ def install(key, variant=None, log=print):
         elif key == "video:minimax-h3":
             from . import h3_video
             h3_video.download_pack(diffusion_key=variant, log=log)
+        elif key == "addon:kandinsky-sr" and variant == "gguf":
+            from . import kandinsky_sr
+            kandinsky_sr.download_gguf(log=log)
         elif key.startswith("tool:"):
             name=key[5:]
             if name in {"modern","upscalers"}:

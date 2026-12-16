@@ -136,9 +136,13 @@ def items(prefs: dict | None = None) -> list[Item]:
                     [addons.root("kandinsky-sr") / part for part in
                      (".venv", "source", "installed.json", "constraints.txt")],
                     note="Reinstallable: Models → Kandinsky ImageSR 2.0 → Install / repair."))
-    out.append(Item("kandinsky_sr_models", "Kandinsky ImageSR 2.0 weights (~10.42 GB)", "Models",
+    out.append(Item("kandinsky_sr_models", "Kandinsky ImageSR 2.0 legacy BF16 weights (~10.42 GB)", "Models",
                     [addons.root("kandinsky-sr") / "models"],
-                    note="5B baked Kandinsky 5 transformer + FLUX.1-schnell VAE (MIT + Apache-2.0)."))
+                    note="Legacy Diffusers BF16 transformer + FLUX.1-schnell VAE (MIT + Apache-2.0)."))
+    from . import kandinsky_sr as _ksr
+    out.append(Item("kandinsky_sr_gguf", "Kandinsky ImageSR 2.0 · Native GGUF Q8_0 (~4.11 GB)", "Models",
+                    [_ksr.gguf_dir()],
+                    note="Official GGUF Q8_0 (×1/×2/×4) + FLUX.1-schnell VAE for native sd.cpp (100% VRAM on 11–12 GB)."))
     out.append(Item("engine_pbr", "PBR Maps AI runtime", "Engines",
                     [addons.root("pbr") / part for part in
                      (".venv", "installed.json", "constraints.txt")],

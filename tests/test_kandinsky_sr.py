@@ -28,6 +28,7 @@ class KandinskySRTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.object(settings, "ROOT", self.root))
+        self.stack.enter_context(patch.object(settings, "MODELS_DIR", self.root / "models"))
         self.stack.enter_context(patch.object(settings, "TMP_DIR", self.root / "tmp"))
         self.stack.enter_context(patch.object(settings, "OUTPUT_DIR", self.root / "outputs"))
         (self.root / "outputs").mkdir()
@@ -52,18 +53,40 @@ class KandinskySRTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+    def _populate_gguf_installed(self):
+        for filename, size in artifacts.GGUF_FILES.items():
+            dest = artifacts.gguf_dir() / filename
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with open(dest, "wb") as fh:
+                sparse_truncate(fh, size)
+
     def test_catalog_registration_install_command_and_inventory(self):
+        from scripts import maintenance
+
         self.assertEqual(
             [key for _, key in model_catalog.choices("Toolkit", "Kandinsky")],
             ["addon:kandinsky-sr"],
         )
         self.assertFalse(model_catalog.ready("addon:kandinsky-sr"))
-        with patch.object(model_catalog.JOB, "run", side_effect=lambda *_, **__: self._populate_installed()) as run:
+        self.assertIn(settings.model_repo_dir(artifacts.GGUF_REPO).name, maintenance._expected_model_dirs())
+
+        # Default variant ("gguf") downloads official GGUF Q8_0 + FLUX VAE without a Torch venv.
+        with patch.object(artifacts, "download_gguf", side_effect=lambda log=print: self._populate_gguf_installed()) as dl:
             model_catalog.install("addon:kandinsky-sr", log=lambda _: None)
+        dl.assert_called_once()
+        self.assertTrue(model_catalog.ready("addon:kandinsky-sr"))
+        self.assertTrue(model_catalog.ready("addon:kandinsky-sr", "gguf"))
+        self.assertFalse(model_catalog.ready("addon:kandinsky-sr", "diffusers"))
+
+        # Legacy variant ("diffusers") still routes through setup_media.py kandinsky-sr.
+        with patch.object(model_catalog.JOB, "run", side_effect=lambda *_, **__: self._populate_installed()) as run:
+            model_catalog.install("addon:kandinsky-sr", variant="diffusers", log=lambda _: None)
         self.assertEqual(run.call_args.args[0][-1], "kandinsky-sr")
+        self.assertTrue(model_catalog.ready("addon:kandinsky-sr", "diffusers"))
 
         entries = {item.key: item for item in inventory.items()}
         self.assertEqual(entries["kandinsky_sr_models"].paths, [artifacts.model_dir()])
+        self.assertEqual(entries["kandinsky_sr_gguf"].paths, [artifacts.gguf_dir()])
         self.assertNotIn(artifacts.model_dir(), entries["engine_kandinsky_sr"].paths)
 
     def test_setup_media_install_kandinsky_sr_probes_downloads_and_writes_marker(self):
@@ -422,6 +445,99 @@ class KandinskySRTests(unittest.TestCase):
             mode = run_kandinsky_sr._configure_memory(pipe_fallback, fake_torch, "strata_pure", "cuda", "bf16")
         self.assertEqual(mode, "block_stream")
         self.assertEqual(pipe_fallback.transformer.group_calls, 1)
+
+    def test_native_sdcpp_gguf_q8_x1_batch_alpha_and_vram_retry(self):
+        import re
+        import zipfile
+        from atelier import hardware
+        from atelier.engine import sdcpp
+
+        self.assertIn("128 × 96 → **128 × 96 px** (×1 enhance)", kandinsky_sr_tab.size_info(self.source, 1))
+        self.assertIn("0.05", kandinsky_sr_tab.creativity_info(1, 4))
+
+        # Download GGUF Q8_0 + FLUX VAE, and verify exact byte checks + VAE reuse.
+        def fake_hf_dl(repo_id, filename, revision, local_dir):
+            self.assertEqual(repo_id, artifacts.GGUF_REPO)
+            self.assertEqual(revision, artifacts.GGUF_REVISION)
+            dest = Path(local_dir) / filename
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with open(dest, "wb") as fh:
+                sparse_truncate(fh, artifacts.GGUF_FILES[filename])
+            return str(dest)
+
+        with patch.object(artifacts.transfers, "hf_hub_download", side_effect=fake_hf_dl) as dl:
+            res = artifacts.download_gguf(log=lambda _: None)
+        self.assertEqual(dl.call_count, 2)
+        self.assertTrue(artifacts.gguf_ready())
+        self.assertEqual(res["dit"], artifacts.gguf_dit_path())
+
+        ampere = hardware.Gpu(0, "RTX 3060", 12, "ampere", True, "8.6")
+        sd_cli = self.root / "sd-cli"
+        help_txt = "--script --auto-fit on|off --max-vram --max-ram --disable-prefetch --attn-type"
+        scripts: list[str] = []
+        calls: list[list[str]] = []
+        fail_once = [True]
+
+        def fake_sdcpp_run(cmd, log=None, gpu_index=None, all_gpus=False):
+            self.assertFalse(all_gpus)
+            calls.append(cmd)
+            script_p = Path(cmd[cmd.index("--script") + 1])
+            text = script_p.read_text(encoding="utf-8")
+            scripts.append(text)
+            if fail_once[0]:
+                fail_once[0] = False
+                raise sdcpp.VramError("simulated VRAM spike")
+            factor_m = re.search(r"factor = (\d+)", text)
+            assert factor_m is not None
+            factor = int(factor_m.group(1))
+            for src_raw, dst_raw in re.findall(r'\{input = ("[^"]+"), output = ("[^"]+")\}', text):
+                src_p = Path(json.loads(src_raw))
+                dst_p = Path(json.loads(dst_raw))
+                with Image.open(src_p) as im:
+                    self.assertEqual(im.mode, "RGB")
+                    w, h = im.size
+                Image.new("RGB", (w * factor, h * factor), (80, 140, 200)).save(dst_p)
+
+        with patch.object(hardware, "detect_gpus", return_value=(ampere,)), \
+             patch.object(settings, "find_sd_cli", return_value=sd_cli), \
+             patch.object(sdcpp, "binary_help", return_value=help_txt), \
+             patch.object(sdcpp, "run", side_effect=fake_sdcpp_run):
+            # Single x1 native enhance with RGBA alpha preservation + automatic VRAM OOM retry.
+            out_x1 = kandinsky_sr.upscale(self.source, 1, 4, overlap=0.25, backend="auto", log=lambda _: None)
+            self.assertEqual(len(calls), 2)
+            self.assertIn("--disable-prefetch", calls[1])
+            self.assertIn("enlarged = tile", scripts[0])
+            self.assertIn("timestep = 0.05", scripts[0])
+            self.assertIn("side = 1024", scripts[0])
+            self.assertIn("stride = 768", scripts[0])
+            with Image.open(out_x1) as im_x1:
+                self.assertEqual(im_x1.size, (128, 96))
+                self.assertEqual(im_x1.mode, "RGBA")
+                self.assertEqual(im_x1.getpixel((10, 10))[3], 180)
+
+            # Single-load multi-image batch at x4 -> ONE sd-cli DGL call for 2 images + ZIP archive.
+            img2 = self.root / "second.jpg"
+            Image.new("RGB", (64, 48), (10, 20, 30)).save(img2)
+            calls.clear()
+            scripts.clear()
+            outputs, archive = kandinsky_sr.upscale_batch(
+                [str(self.source), str(img2)], 4, 6, overlap=0.25, backend="sdcpp", log=lambda _: None
+            )
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(len(outputs), 2)
+            self.assertIn("timestep = 0.312", scripts[0])
+            self.assertIn('mode = "bicubic"', scripts[0])
+            self.assertIn("map(jobs, process = upscale_image", scripts[0])
+            self.assertEqual(archive.suffix, ".zip")
+            with zipfile.ZipFile(archive, "r") as zf:
+                self.assertEqual(sorted(zf.namelist()), sorted(p.name for p in outputs))
+            with Image.open(outputs[0]) as im0, Image.open(outputs[1]) as im1:
+                self.assertEqual((im0.size, im0.mode), ((512, 384), "RGBA"))
+                self.assertEqual((im1.size, im1.mode), ((256, 192), "RGB"))
+
+        # Legacy Diffusers rejects x1 with a clear message recommending native GGUF Q8_0.
+        with self.assertRaisesRegex(ValueError, "GGUF Q8_0"):
+            kandinsky_sr.resolve_backend("diffusers", 1, sd_cli)
 
 
 if __name__ == "__main__":

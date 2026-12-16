@@ -5,9 +5,23 @@ import gradio as gr
 from PIL import Image
 
 from .. import kandinsky_sr as artifacts, model_catalog
-from ..engine import kandinsky_sr
+from ..engine import kandinsky_sr, sdcpp
 from . import widgets
 from .media_tabs import seed_source_preview, stream_task
+
+
+def _install_status_text() -> str:
+    if artifacts.gguf_ready():
+        return "✅ **Native `sd.cpp` GGUF Q8_0 installed** (4.1 GB · 100% VRAM on 11–12 GB · ×1 / ×2 / ×4)."
+    if artifacts.ready():
+        return (
+            "✅ Legacy Diffusers BF16 installed (×2 / ×4). Click above to add **Native `sd.cpp` GGUF Q8_0 "
+            "(4.1 GB)** for faster 100%-VRAM runs and ×1 enhancement."
+        )
+    return (
+        "Install once: **Native `sd.cpp` GGUF Q8_0** (4.1 GB · 43.14 dB PSNR · 100% VRAM · no Torch venv needed). "
+        "Legacy Diffusers BF16 is also available in Models."
+    )
 
 
 def size_info(source, scale, folder=None) -> str:
@@ -18,11 +32,12 @@ def size_info(source, scale, folder=None) -> str:
     if not paths:
         return "Import one or more images (or enter a folder path) to see the output dimensions."
     factor = int(scale)
+    tag = "×1 enhance" if factor == 1 else f"×{factor}"
     if len(paths) == 1:
         try:
             width, height = kandinsky_sr.image_dimensions(paths[0])
             target = kandinsky_sr.target_size((width, height), factor)
-            return f"{width} × {height} → **{target[0]} × {target[1]} px** (×{factor})."
+            return f"{width} × {height} → **{target[0]} × {target[1]} px** ({tag})."
         except (OSError, ValueError, Image.DecompressionBombError) as exc:
             return str(exc)
 
@@ -39,7 +54,7 @@ def size_info(source, scale, folder=None) -> str:
     if len(unique_dims) == 1:
         (w, h), (tw, th) = pairs[0]
         return (
-            f"**{len(paths)} images queued** (all {w} × {h} → **{tw} × {th} px**, ×{factor}) "
+            f"**{len(paths)} images queued** (all {w} × {h} → **{tw} × {th} px**, {tag}) "
             "— model loads once."
         )
     sample = ", ".join(
@@ -47,7 +62,7 @@ def size_info(source, scale, folder=None) -> str:
     )
     suffix = ", …" if len(pairs) > 3 else ""
     return (
-        f"**{len(paths)} images queued** at ×{factor} ({sample}{suffix}) "
+        f"**{len(paths)} images queued** at {tag} ({sample}{suffix}) "
         "— model loads once."
     )
 
@@ -70,7 +85,8 @@ def batch_source_preview(source, folder=None):
 
 
 def creativity_info(scale, creativity) -> str:
-    factor = 2 if int(scale or 4) == 2 else 4
+    raw = int(scale or 4)
+    factor = raw if raw in (1, 2, 4) else 4
     level = max(0, min(8, int(creativity if creativity is not None else artifacts.DEFAULT_CREATIVITY)))
     timestep = artifacts.CREATIVITY_TIMESTEPS[factor][level]
     hint = (
@@ -85,22 +101,20 @@ def creativity_info(scale, creativity) -> str:
 def build_kandinsky_sr_tab() -> None:
     with gr.Tab("Kandinsky SR 2.0 upscale", id="kandinsky-sr"):
         gr.Markdown(
-            "### Kandinsky ImageSR 2.0 · one-step diffusion upscaler\n"
-            "Prompt-free 5B one-step super-resolution (×2 / ×4) with 1024 px Hanning-blended tiles and "
-            "calibrated creativity levels 0–8 (MIT + Apache-2.0). Deterministic (no seed). "
-            "Drop one or multiple images (or a local folder) — for batches, the model loads once and "
-            "exports individual PNGs plus a downloadable ZIP archive. Transparency is retained."
+            "### Kandinsky ImageSR 2.0 · one-step diffusion upscaler & ×1 enhancer\n"
+            "Prompt-free one-step super-resolution (**×1 Enhance / ×2 / ×4**) with 1024 px Hanning-blended tiles and "
+            "calibrated creativity levels 0–8 (MIT + Apache-2.0). Runs natively via **`sd.cpp` GGUF Q8_0 (4.1 GB · "
+            "100% VRAM on 11–12 GB GPUs · 43.14 dB PSNR)** with zero Python venv overhead — or legacy Diffusers BF16. "
+            "Drop one or multiple images (or a local folder): the model loads once and exports PNGs + a ZIP archive. "
+            "Transparency is retained."
         )
         with gr.Row():
             install = gr.Button(
-                "Install / repair Kandinsky ImageSR 2.0",
+                "Install Native GGUF Q8_0 (4.1 GB · recommended)",
                 size="sm",
                 elem_id="kandinsky-sr-install",
             )
-            installed = gr.Markdown(
-                "Installed." if artifacts.ready() else
-                "Install once: isolated Diffusers 0.41+ runtime + 10.42 GB of weights. Also available in Models."
-            )
+            installed = gr.Markdown(_install_status_text())
         with gr.Row():
             with gr.Column():
                 source = gr.File(
@@ -126,7 +140,7 @@ def build_kandinsky_sr_tab() -> None:
                 )
                 source_info = gr.Markdown()
                 scale = gr.Radio(
-                    [("×2", 2), ("×4 (default)", 4)],
+                    [("×1 (Enhance)", 1), ("×2", 2), ("×4 (default)", 4)],
                     value=4,
                     label="Upscale factor",
                     elem_id="kandinsky-sr-scale",
@@ -145,11 +159,20 @@ def build_kandinsky_sr_tab() -> None:
                     creativity_info(4, artifacts.DEFAULT_CREATIVITY),
                     elem_id="kandinsky-sr-creativity-note",
                 )
-                with gr.Accordion("Memory, precision & tile overlap", open=False):
+                with gr.Accordion("Engine, memory, precision & tile overlap", open=False):
+                    backend = gr.Dropdown(
+                        [
+                            ("Auto (Native sd.cpp GGUF Q8_0 when installed)", "auto"),
+                            ("Native sd.cpp · GGUF Q8_0 (4.1 GB · 100% VRAM · ×1/×2/×4)", "sdcpp"),
+                            ("Legacy Diffusers · BF16 (10.4 GB · StrataRing · ×2/×4)", "diffusers"),
+                        ],
+                        value="auto",
+                        label="Engine",
+                        elem_id="kandinsky-sr-backend",
+                    )
                     gr.Markdown(
-                        "**Auto** checks free VRAM and reserves space for the largest output. "
-                        "With StrataRing it can process two tiles per pass and fall back to one "
-                        "if memory runs low. Select a manual mode to keep one tile per pass."
+                        "Native `sd.cpp` GGUF Q8_0 stays 100% in VRAM on 11–12 GB GPUs and needs no memory mode tuning. "
+                        "Memory mode & precision below apply only when running the legacy Diffusers BF16 backend."
                     )
                     memory_mode = gr.Dropdown(
                         [
@@ -220,13 +243,11 @@ def build_kandinsky_sr_tab() -> None:
 
         def install_ksr():
             for state, _, text in stream_task(
-                lambda report: model_catalog.install("addon:kandinsky-sr", log=report)
+                lambda report: model_catalog.install("addon:kandinsky-sr", variant="gguf", log=report)
             ):
-                yield state, text, (
-                    "Installed." if artifacts.ready() else "Installation / download needed."
-                )
+                yield state, text, _install_status_text()
 
-        def run_upscale(src, fld, sc, creat, ov, dt, mem):
+        def run_upscale(src, fld, sc, creat, ov, dt, mem, eng):
             bundle: dict[str, object] = {}
 
             def _task(report):
@@ -237,6 +258,7 @@ def build_kandinsky_sr_tab() -> None:
                     overlap=float(ov),
                     dtype=dt,
                     memory_mode=mem,
+                    backend=eng,
                     folder=fld,
                     log=report,
                 )
@@ -266,12 +288,13 @@ def build_kandinsky_sr_tab() -> None:
         install.click(install_ksr, outputs=[status, log, installed], **widgets.GPU_QUEUE)
         start.click(
             run_upscale,
-            inputs=[source, folder, scale, creativity, overlap, dtype, memory_mode],
+            inputs=[source, folder, scale, creativity, overlap, dtype, memory_mode, backend],
             outputs=[status, result, batch_gallery, download, log],
             **widgets.GPU_QUEUE,
         )
 
         def cancel():
+            sdcpp.cancel_active()
             return model_catalog.JOB.cancel() if model_catalog.JOB._busy else kandinsky_sr.JOB.cancel()
 
         widgets.stop_into_status(stop, cancel, status, [])

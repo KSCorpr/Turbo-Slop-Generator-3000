@@ -132,6 +132,8 @@ def discover():
     from . import kandinsky_sr, moss_dmd, pbr, unlimited_svg
     for filename in kandinsky_sr.FILES:
         add(kandinsky_sr.model_dir() / filename, kandinsky_sr.MODEL_REPO, filename, kandinsky_sr.MODEL_REVISION)
+    for filename in kandinsky_sr.GGUF_FILES:
+        add(kandinsky_sr.gguf_dir() / filename, kandinsky_sr.GGUF_REPO, filename, kandinsky_sr.GGUF_REVISION)
     for filename in pbr.FP16_FILES:
         add(pbr.iid_dir() / filename, pbr.IID_REPO, filename, pbr.IID_REVISION)
         add(pbr.normals_dir() / filename, pbr.NORMALS_REPO, filename, pbr.NORMALS_REVISION)
