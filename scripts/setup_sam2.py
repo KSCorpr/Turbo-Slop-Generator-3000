@@ -24,8 +24,13 @@ def install(name):
     selected = os.environ.get("CUDA_VISIBLE_DEVICES", "")
     gpu = next((g for g in gpus if selected and selected in (str(g.index), g.uuid)),
                hardware.select_gpu(gpus))
-    blackwell = gpu is not None and gpu.arch == "blackwell"
-    torch_version, vision, cuda = ("2.8.0", "0.23.0", "cu128") if blackwell else ("2.7.1", "0.22.1", "cu126")
+    arch = gpu.arch if gpu is not None else "unknown"
+    if arch == "blackwell":
+        torch_version, vision, cuda = ("2.8.0", "0.23.0", "cu128")
+    elif arch in ("pascal", "maxwell"):
+        torch_version, vision, cuda = ("2.7.1", "0.22.1", "cu126")
+    else:
+        torch_version, vision, cuda = ("2.7.1", "0.22.1", "cu128")
     constraints = target / "constraints.txt"
     constraints.write_text(f"torch=={torch_version}+{cuda}\ntorchvision=={vision}+{cuda}\n", encoding="utf-8")
     pip(py, f"torch=={torch_version}+{cuda}", f"torchvision=={vision}+{cuda}",

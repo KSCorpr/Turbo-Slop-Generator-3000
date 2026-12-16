@@ -847,11 +847,8 @@ def build_settings_tab(profile_bar=None):
                         gr.Warning(str(exc))
                         return [gr.skip()] * len(profile_outputs)
                     note = "Automatic model planning is active."
-                    if key == "home" and p["text_gpu_index"] == p["auto_gpu_index"]:
-                        note += " GTX 1080 absent. Using the RTX 3060 alone."
                     if p.get("generation_backend") == "comfyui":
                         note += " External ComfyUI servers control their own GPU."
-                    if "absent" in note or "ComfyUI" in note:
                         gr.Info(note)
                     return (*refresh_header(), gr.update(value="auto"), _headline(p),
                             _system_table(p), _said(_OK + note),

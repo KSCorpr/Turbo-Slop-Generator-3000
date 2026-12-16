@@ -128,13 +128,13 @@ def ensure_cuda_runtime(target: Path = BIN_DIR) -> bool:
 
     # 3) Dernier recours : torch CUDA (volumineux) puis copie des DLL.
     try:
-        print("Installing PyTorch CUDA 12.1 (it carries the CUDA runtime)…")
+        print("Installing PyTorch CUDA 12.8 (it carries the CUDA runtime)…")
         # On évite --force-reinstall (verrouille tbb/mkl). On désinstalle juste
         # torch/torchvision puis on réinstalle la build CUDA.
         subprocess.call([sys.executable, "-m", "pip", "uninstall", "-y",
                          "torch", "torchvision"])
-        _pip("--no-cache-dir", "torch==2.3.0", "torchvision==0.18.0",
-             "--index-url", "https://download.pytorch.org/whl/cu121")
+        _pip("--no-cache-dir", "torch==2.7.1+cu128", "torchvision==0.22.1+cu128",
+             "--index-url", "https://download.pytorch.org/whl/cu128")
         lib = _torch_lib_dir()
         if lib and _copy_dlls_from(lib, target) >= 2:
             return True

@@ -42,37 +42,41 @@ def _gpu_arch() -> str:
 def _torch_install_args():
     """Choisit la build PyTorch/CUDA selon le GPU détecté.
 
-    - Blackwell (RTX 50xx, sm_120) : nécessite CUDA 12.8+ et un torch récent.
-    - Turing/Ampere/Ada/Pascal : cu121 + torch 2.4.1 (supporte sm_61→sm_89,
-      et satisfait transformers récent qui exige torch >= 2.4).
+    - Blackwell (RTX 50xx, sm_120) : CUDA 12.8+ et un torch récent.
+    - Turing/Ampere/Ada/Hopper (RTX 20xx→40xx, sm_75→sm_90) : PyTorch 2.7.1
+      CUDA 12.8 (partagé avec les autres add-ons isolés).
+    - Pascal/Maxwell (GTX 10xx, sm_61) : repli hérité cu121 + torch 2.4.1.
     """
     if is_macos():
         # Sur Mac, l'accélération passe par MPS (Metal), inclus dans les roues
-        # PyTorch standard : pas d'index CUDA, et pas d'épinglage 2.4.1 — cette
-        # version-là existe pour couvrir les vieilles cartes NVIDIA, contrainte
-        # qui n'a aucun sens ici.
+        # PyTorch standard : pas d'index CUDA.
         print("macOS -> standard PyTorch (Metal/MPS acceleration).")
         return ["torch", "torchvision"]
     arch = _gpu_arch()
     if arch == "blackwell":
         print("Blackwell GPU detected -> PyTorch CUDA 12.8 (recent).")
         return ["torch", "torchvision", "--index-url", CU128]
-    print(f"GPU {arch} -> PyTorch 2.4.1 CUDA 12.1.")
-    return ["torch==2.4.1", "torchvision==0.19.1", "--index-url", CU121]
+    if arch in ("pascal", "maxwell"):
+        print(f"Legacy GPU ({arch}) -> PyTorch 2.4.1 CUDA 12.1.")
+        return ["torch==2.4.1", "torchvision==0.19.1", "--index-url", CU121]
+    print(f"GPU {arch} -> PyTorch 2.7.1 CUDA 12.8.")
+    return ["torch==2.7.1+cu128", "torchvision==0.22.1+cu128", "--index-url", CU128]
 
 
 def _torch_gpu_ok() -> bool:
-    """Accélération GPU disponible ET torch >= 2.4 (exigé par transformers).
+    """Accélération GPU disponible ET version PyTorch à niveau.
 
     « GPU » veut dire CUDA sur PC et MPS sur Mac : c'est le même besoin (ne pas
     tomber sur CPU sans le dire), avec deux back-ends. Testé dans un SOUS-PROCESS
     pour ne pas charger torch ici — ses DLL (tbb/mkl) seraient verrouillées et la
     réinstallation échouerait."""
-    probe = ("import torch,sys;"
-             "v=tuple(int(x) for x in torch.__version__.split('+')[0].split('.')[:2]);"
-             "ok=torch.backends.mps.is_available() if sys.platform=='darwin' "
-             "else torch.cuda.is_available();"
-             "sys.exit(0 if ok and v>=(2,4) else 3)")
+    arch = "apple" if is_macos() else _gpu_arch()
+    min_ver = (2, 4) if arch in ("apple", "pascal", "maxwell") else (2, 7)
+    probe = (f"import torch,sys;"
+             f"v=tuple(int(x) for x in torch.__version__.split('+')[0].split('.')[:2]);"
+             f"ok=torch.backends.mps.is_available() if sys.platform=='darwin' "
+             f"else torch.cuda.is_available();"
+             f"sys.exit(0 if ok and v>={min_ver!r} else 3)")
     try:
         r = subprocess.run([sys.executable, "-c", probe], timeout=240)
         return r.returncode == 0

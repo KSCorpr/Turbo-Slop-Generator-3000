@@ -101,9 +101,12 @@ class CompatibilityTests(unittest.TestCase):
                 kernel.assert_called_once_with("sageattn_2", (8, 6), dtype)
 
     def test_unsupported_gpu_python_os_or_torch_is_rejected_before_installation(self):
+        # Both CUDA 12.8 (current) and CUDA 12.6 (existing installs) match Torch 2.7.1.
+        self.assertEqual(acceleration.wheel_plan(hardware(torch="2.7.1+cu128", cuda="12.8"))[0],
+                         [acceleration.TRITON, acceleration.SAGE, acceleration.FLASH])
         cases = [hardware((6, 1)), hardware((7, 0)), hardware((12, 0)),
                  hardware(python=[3, 11]), hardware(system="Linux"), hardware(machine="ARM64"),
-                 hardware(torch="2.8.0+cu128"), hardware(cuda="12.8"),
+                 hardware(torch="2.8.0+cu128"), hardware(cuda="12.1"), hardware(cuda="13.0"),
                  hardware(error="No CUDA GPU available")]
         for info in cases:
             with self.subTest(info=info), self.assertRaises(RuntimeError):

@@ -646,11 +646,12 @@ automatic placement or a compatible RAM fallback. The **More memory headroom**
 profile skips full text residency. A memory error can trigger one lower-memory
 attempt without changing the requested resolution.
 
-On the **RTX 3060 + GTX 1080 Ti**, Auto selects the 12 GB RTX for image
-generation. The manual Home preset also assigns Image → prompt to the GTX.
-On the **RTX 2080 Ti**, the Office preset keeps the text weights in RAM.
-Both presets and Auto use the selected physical card for sd.cpp and compatible
-Python tools. Restart any running managed ComfyUI server after switching GPUs.
+On the **RTX 3060 12 GB** (Home) and **RTX 2080 Ti 11 GB** (Office), Auto
+selects the RTX card for generation and Image → prompt, and the manual Home
+and Office presets stage text encoder weights in RAM with an automatic compute
+budget. Both presets and Auto use the selected physical card for sd.cpp and
+compatible Python tools. Restart any running managed ComfyUI server after
+switching GPUs.
 
 MiniMax H3 video uses smaller automatic attention chunks on busy 11–12 GiB
 cards, for long clips and for HD, including the second pass. Explicit chunk
@@ -704,14 +705,13 @@ per installed image model, without applying one fixed profile to every model:
 
 | Profile | Cards | What it sets that the automatic profile cannot guess |
 |---|---|---|
-| 🏠 **Home** | RTX 3060 12 GB + GTX 1080 Ti | the Pascal card **never encodes generation text**; it runs Image → prompt and holds weights |
+| 🏠 **Home** | RTX 3060 12 GB | solo Ampere card for generation, text encoding and Image → prompt; encoder weights staged in RAM with an automatic compute budget |
 | 🏢 **Office** | RTX 2080 Ti | the encoder's **weights stay in RAM**, and the engine gets a **compute budget** |
 
-Both are measurements, not preferences. Getting the first wrong costs **38 s of
-prompt encoding per image** (see below). Getting the second wrong produces
-`cannot make enough memory available … workspace capacity check` part-way
-through an image: 11 GB has to hold the diffusion weights *and* room to compute,
-and without `--max-vram` the engine cuts its graph with no target to aim at.
+Both are measurements, not preferences: 11–12 GB has to hold the diffusion
+weights *and* room to compute, and without `--max-vram` the engine cuts its
+graph with no target to aim at (producing `cannot make enough memory available
+… workspace capacity check` part-way through an image).
 
 A profile appears only when its cards are detected — a button offering a profile
 for hardware you do not have is a button that lies. VRAM is checked as well as

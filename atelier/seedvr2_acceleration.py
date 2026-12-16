@@ -61,8 +61,8 @@ def wheel_plan(info: dict) -> tuple[list[Wheel], str]:
             or info.get("python") != [3, 12]):
         raise RuntimeError("Automatic optimizations require Windows x64 and SeedVR2 Python 3.12. "
                            "SDPA remains available.")
-    if info.get("torch", "").split("+")[0] != "2.7.1" or info.get("cuda") != "12.6":
-        raise RuntimeError("These wheels require SeedVR2 Torch 2.7.1 / CUDA 12.6. "
+    if info.get("torch", "").split("+")[0] != "2.7.1" or info.get("cuda") not in ("12.6", "12.8"):
+        raise RuntimeError("These wheels require SeedVR2 Torch 2.7.1 / CUDA 12.8 (or 12.6). "
                            "Use Install / repair SeedVR2 first; no Torch version was changed.")
     capability = tuple(info.get("gpu", {}).get("capability", (0, 0)))
     if capability == (7, 5):

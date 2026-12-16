@@ -621,15 +621,54 @@ def studio_profile(key: str, cards: tuple | None = None) -> dict:
     main = next((g for g in cards if g.vram_gb >= minimum and re.search(pattern, g.name, re.I)), None)
     if main is None:
         raise ValueError(f"{name} is not visible on this computer. Current settings kept.")
-    spare = next((g for g in cards if re.search(r"GTX\s*1080(?:\s*Ti)?\b", g.name, re.I)), None)
-    prefs.update(auto_gpu_index=main.index,
-                 text_gpu_index=spare.index if key == "home" and spare else main.index)
+    prefs.update(auto_gpu_index=main.index, text_gpu_index=main.index)
     return prefs
 
 
+def rtx3060_prefs(cards: tuple | None = None) -> dict:
+    """Measured single-card profile for RTX 3060 12 GB (Ampere, sm_86).
+
+    Full card handles diffusion, VAE, prompt encoding, and Image → prompt.
+    Text encoder weights stay staged in RAM so the 12 GB VRAM budget holds
+    diffusion + activations cleanly without OOM.
+    """
+    if cards is None:
+        gpus = detect_gpus()
+        main = next((g for g in gpus
+                     if re.search(r"RTX\s*3060(?!\s*TI)", g.name.upper())
+                     and g.vram_gb >= 11.5), None)
+        if main is None:
+            raise ValueError("RTX 3060 12 GB was not detected.")
+    else:
+        main = cards[0]
+    return {
+        "auto_optimize": False,
+        "gpu_index": main.index,
+        "text_gpu_index": main.index,
+        "encoder_gpu_index": main.index,
+        # Mono-GPU : CUDA_VISIBLE_DEVICES remappe la carte choisie en cuda0.
+        "params_backend": "diffusion=cuda0,vae=cuda0,te=cpu",
+        "auto_fit": False,
+        "split_mode": "",
+        "max_vram": "auto",
+        "stream_layers": False,
+        "quant": "Q5_K_M",
+        "enc_quant": "Q8_0",
+        "cache_mode": "",
+        "cache_option": "",
+        "flags": {
+            "diffusion_fa": True,
+            "offload_to_cpu": False,
+            "vae_tiling": True,
+            "clip_on_cpu": False,
+            "vae_on_cpu": False,
+        },
+    }
+
+
 def _home_prefs(cards: tuple) -> dict:
-    """Le profil deux cartes, inchangé — il a été mesuré, pas deviné."""
-    return rtx3060_1080ti_prefs(cards)
+    """Solo RTX 3060 12 GB Home profile."""
+    return rtx3060_prefs(cards)
 
 
 def _office_prefs(cards: tuple) -> dict:
@@ -684,10 +723,11 @@ def _office_prefs(cards: tuple) -> dict:
 MACHINE_PRESETS: tuple = (
     MachinePreset(
         key="home",
-        label="🏠 Home — RTX 3060 12 GB + GTX 1080 Ti",
-        summary="The 3060 runs image generation and prompt encoding. "
-                "The 1080 Ti runs Image → prompt.",
-        cards=((r"RTX\s*3060(?!\s*TI)", 11.5), (r"GTX\s*1080\s*TI", 10.0)),
+        label="🏠 Home — RTX 3060 12 GB",
+        summary="Solo RTX 3060 12 GB (Ampere): full card for generation, "
+                "prompt encoding, and Image → prompt, with encoder weights "
+                "staged in RAM.",
+        cards=((r"RTX\s*3060(?!\s*TI)", 11.5),),
         build=_home_prefs),
     MachinePreset(
         key="office",

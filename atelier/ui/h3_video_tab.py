@@ -1,7 +1,7 @@
 """MiniMax H3 Video & HyperFlow H3 Flash workspace (video + stereo audio).
 
 Designed to run cleanly on 11-12 GB NVIDIA cards with 64 GB system RAM
-(e.g. RTX 2080 Ti 11 GB or RTX 3060 12 GB + GTX 1080) using HyperFlow H3 Flash
+(e.g. RTX 3060 12 GB or RTX 2080 Ti 11 GB) using HyperFlow H3 Flash
 GGUF Q4_K_M (4-8 steps), P-H3 4B or shared Qwen3-VL-32B text encoder, Sol-H3
 distilled video VAE, auto-fit RAM offloading, and attention chunk budgeting.
 """

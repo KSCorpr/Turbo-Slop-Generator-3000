@@ -111,7 +111,7 @@ la même taille et la même seed.
 Après l'installation de SeedVR2, cliquer sur **Install optimizations** dans le
 même onglet. Le bouton utilise le GPU choisi dans les réglages du studio et
 installe uniquement dans l'environnement Python de SeedVR2. Il conserve Torch
-2.7.1 / CUDA 12.6, vérifie les empreintes SHA-256 des wheels et ne lance aucune
+2.7.1 / CUDA 12.8 (ou 12.6 sur une installation existante), vérifie les empreintes SHA-256 des wheels et ne lance aucune
 compilation de paquet ni installation de Visual Studio / CUDA Toolkit.
 Triton compile néanmoins ses petits kernels au premier usage ; cette première
 vérification peut prendre du temps. **Stop** interrompt aussi l'installation.

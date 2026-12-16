@@ -47,12 +47,17 @@ class RtxProfilesAndFastWanTests(unittest.TestCase):
         Image.new("RGB", (192, 128), "#91683b").save(self.image)
 
     def test_device_remap_header_and_portable_fallback(self):
+        from atelier.ui.profile_bar import PROFILES
+
+        self.assertEqual(PROFILES, (("Auto", "auto"), ("RTX 3060", "home"), ("2080 Ti", "office")))
         p = _save(**hardware.studio_profile("home"), theme="dark", download_limit_mbps=8)
-        self.assertEqual((settings.generation_gpu_index(p), p["text_gpu_index"]), (1, 0))
-        self.assertIn("GTX 1080 Ti", header_html(p))
-        self.cards.return_value = (replace(RTX, index=0), replace(GTX, index=1))
+        self.assertEqual((settings.generation_gpu_index(p), p["text_gpu_index"]), (1, 1))
+        self.assertIn("RTX 3060", header_html(p))
+        self.assertNotIn("GTX", header_html(p))
+        self.cards.return_value = (replace(RTX, index=0),)
         p = settings.load_prefs()
-        self.assertEqual((settings.generation_gpu_index(p), p["text_gpu_index"]), (0, 1))
+        self.assertEqual((settings.generation_gpu_index(p), p["text_gpu_index"]), (0, 0))
+        self.assertNotIn("GTX not detected", header_html(p))
         self.cards.return_value = (OFFICE,)
         self.assertEqual(profile_key(settings.load_prefs()), "auto")
         with self.assertRaises(ValueError):
@@ -67,7 +72,7 @@ class RtxProfilesAndFastWanTests(unittest.TestCase):
 
     def test_physical_variants(self):
         self.assertEqual(hardware.studio_profile("home", (RTX,))["text_gpu_index"], 1)
-        self.assertEqual(hardware.studio_profile("home", (RTX, replace(GTX, name="GTX 1080")))["text_gpu_index"], 0)
+        self.assertEqual(hardware.studio_profile("home", (RTX, replace(GTX, name="GTX 1080")))["text_gpu_index"], 1)
         for card in (replace(RTX, name="RTX 3060 Ti"), replace(RTX, vram_gb=8), GTX):
             with self.assertRaises(ValueError):
                 hardware.studio_profile("home", (card,))

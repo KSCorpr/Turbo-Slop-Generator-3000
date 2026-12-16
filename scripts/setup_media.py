@@ -144,11 +144,12 @@ def install_seed():
             shutil.rmtree(target / "source")
         shutil.move(str(source), target / "source")
     py = environment("seedvr2")
-    # CUDA 12.6 keeps Turing/Ampere support and does not require CUDA 13 drivers.
+    # CUDA 12.8 supports Turing (RTX 2080 Ti), Ampere (RTX 3060), Ada and
+    # Blackwell and matches the prebuilt SageAttention / FlashAttention wheels.
     constraints = target / "torch-constraints.txt"
-    constraints.write_text("torch==2.7.1\ntorchvision==0.22.1\n", encoding="utf-8")
-    pip(py, "torch==2.7.1", "torchvision==0.22.1",
-        "--index-url", "https://download.pytorch.org/whl/cu126")
+    constraints.write_text("torch==2.7.1+cu128\ntorchvision==0.22.1+cu128\n", encoding="utf-8")
+    pip(py, "torch==2.7.1+cu128", "torchvision==0.22.1+cu128",
+        "--index-url", "https://download.pytorch.org/whl/cu128")
     pip(py, "-c", constraints, "-r", target / "source" / "requirements.txt")
     run(py, target / "source" / "inference_cli.py", "--help")
     (target / "installed.json").write_text(json.dumps({"commit": addons.SEED_COMMIT}))
@@ -262,11 +263,12 @@ def install_kandinsky_sr():
     marker = target / "installed.json"
     marker.unlink(missing_ok=True)
     py = environment("kandinsky-sr")
-    # CUDA 12.6 keeps GTX 1080 (Pascal), RTX 2080 Ti (Turing) and RTX 3060 (Ampere) working.
+    # CUDA 12.8 supports Turing (RTX 2080 Ti), Ampere (RTX 3060), Ada and Blackwell
+    # and reuses the same cached PyTorch wheel across all isolated add-ons.
     constraints = target / "constraints.txt"
-    constraints.write_text("torch==2.7.1+cu126\n", encoding="utf-8")
-    print("Downloading & installing PyTorch CUDA 12.6 (~2.7 GB, this may take a few minutes)...", flush=True)
-    pip(py, "torch==2.7.1+cu126", "--index-url", "https://download.pytorch.org/whl/cu126")
+    constraints.write_text("torch==2.7.1+cu128\n", encoding="utf-8")
+    print("Downloading & installing PyTorch CUDA 12.8 (~2.7 GB, cached across add-ons)...", flush=True)
+    pip(py, "torch==2.7.1+cu128", "--index-url", "https://download.pytorch.org/whl/cu128")
     _install_source(kandinsky_sr.SOURCE_REPO, kandinsky_sr.SOURCE_COMMIT, target / "source")
     pip(py, "-c", constraints, str(target / "source"))
     wrapper = ROOT / "scripts/tools/run_kandinsky_sr.py"
@@ -347,10 +349,10 @@ def install_pbr():
         pip(py, "torch", "torchvision")
         constraints.write_text("", encoding="utf-8")
     else:
-        constraints.write_text("torch==2.7.1+cu126\ntorchvision==0.22.1+cu126\n", encoding="utf-8")
-        print("Downloading & installing PyTorch CUDA 12.6 (~2.7 GB, this may take a few minutes)...", flush=True)
-        pip(py, "torch==2.7.1+cu126", "torchvision==0.22.1+cu126",
-            "--index-url", "https://download.pytorch.org/whl/cu126")
+        constraints.write_text("torch==2.7.1+cu128\ntorchvision==0.22.1+cu128\n", encoding="utf-8")
+        print("Downloading & installing PyTorch CUDA 12.8 (~2.7 GB, cached across add-ons)...", flush=True)
+        pip(py, "torch==2.7.1+cu128", "torchvision==0.22.1+cu128",
+            "--index-url", "https://download.pytorch.org/whl/cu128")
     req_args = ["-c", constraints] if constraints.read_text(encoding="utf-8").strip() else []
     pip(py, *req_args, pbr.DIFFUSERS_SPEC, "transformers>=4.45,<5",
         "accelerate>=1.0,<2", "safetensors>=0.5,<0.8", "huggingface_hub>=0.26,<1",
@@ -377,10 +379,10 @@ def install_unlimited_svg():
         pip(py, "torch", "torchvision")
         constraints.write_text("", encoding="utf-8")
     else:
-        constraints.write_text("torch==2.7.1+cu126\ntorchvision==0.22.1+cu126\n", encoding="utf-8")
-        print("Downloading & installing PyTorch CUDA 12.6 (~2.7 GB, this may take a few minutes)...", flush=True)
-        pip(py, "torch==2.7.1+cu126", "torchvision==0.22.1+cu126",
-            "--index-url", "https://download.pytorch.org/whl/cu126")
+        constraints.write_text("torch==2.7.1+cu128\ntorchvision==0.22.1+cu128\n", encoding="utf-8")
+        print("Downloading & installing PyTorch CUDA 12.8 (~2.7 GB, cached across add-ons)...", flush=True)
+        pip(py, "torch==2.7.1+cu128", "torchvision==0.22.1+cu128",
+            "--index-url", "https://download.pytorch.org/whl/cu128")
     req_args = ["-c", constraints] if constraints.read_text(encoding="utf-8").strip() else []
     pip(
         py,

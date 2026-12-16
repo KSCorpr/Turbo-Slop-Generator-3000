@@ -52,9 +52,7 @@ class MachinePresetTests(unittest.TestCase):
     carte de 11 Go manque de place pour CALCULER une fois les poids posés.
     """
 
-    HOME = (hardware.Gpu(0, "NVIDIA GeForce RTX 3060", 12.0, "ampere", True),
-            hardware.Gpu(1, "NVIDIA GeForce GTX 1080 Ti", 11.0, "pascal",
-                         False))
+    HOME = (hardware.Gpu(0, "NVIDIA GeForce RTX 3060", 12.0, "ampere", True),)
     OFFICE = (hardware.Gpu(0, "NVIDIA GeForce RTX 2080 Ti", 11.0, "turing",
                            True),)
 
@@ -76,9 +74,7 @@ class MachinePresetTests(unittest.TestCase):
         """Les deux noms se ressemblent, les profils mémoire non : 8 Go contre
         12. C'est la VRAM qui tranche, pas le nom."""
         pair = (hardware.Gpu(0, "NVIDIA GeForce RTX 3060 Ti", 8.0, "ampere",
-                             True),
-                hardware.Gpu(1, "NVIDIA GeForce GTX 1080 Ti", 11.0, "pascal",
-                             False))
+                             True),)
         self.assertEqual(self._keys(pair), [])
 
     def test_the_office_profile_keeps_the_encoder_weights_in_ram(self):
@@ -100,12 +96,15 @@ class MachinePresetTests(unittest.TestCase):
         self.assertEqual(hardware.preset_prefs("office", self.OFFICE)["max_vram"],
                          "auto")
 
-    def test_the_home_profile_never_encodes_on_the_pascal(self):
+    def test_the_home_profile_routes_everything_to_solo_rtx_3060(self):
         prefs = hardware.preset_prefs("home", self.HOME)
+        self.assertEqual(prefs["gpu_index"], 0)
         self.assertEqual(prefs["encoder_gpu_index"], 0)
-        self.assertEqual(prefs["text_gpu_index"], 1,
-                         "the prompt improver runs alone, so the Pascal is "
-                         "free real estate for it")
+        self.assertEqual(prefs["text_gpu_index"], 0)
+        self.assertEqual(prefs["params_backend"],
+                         "diffusion=cuda0,vae=cuda0,te=cpu")
+        self.assertEqual(prefs["max_vram"], "auto")
+        self.assertTrue(prefs["flags"]["diffusion_fa"])
 
     def test_asking_for_a_profile_this_machine_cannot_run_says_why(self):
         with self.assertRaises(ValueError) as caught:
@@ -124,3 +123,18 @@ class MachinePresetTests(unittest.TestCase):
                               False),)
         self.assertIsNone(hardware._match_cards(
             ((r"GTX\s*1080\s*TI", 10.0), (r"GTX\s*1080\s*TI", 10.0)), twins))
+
+
+class TorchSetupCudaTests(unittest.TestCase):
+    def test_torch_install_args_uses_cu128_on_turing_and_ampere(self):
+        from scripts import _torch_setup
+        with patch.object(_torch_setup, "is_macos", return_value=False):
+            for arch in ("ampere", "turing", "ada", "hopper"):
+                with patch.object(_torch_setup, "_gpu_arch", return_value=arch):
+                    args = _torch_setup._torch_install_args()
+                self.assertIn("torch==2.7.1+cu128", args)
+                self.assertIn(_torch_setup.CU128, args)
+            with patch.object(_torch_setup, "_gpu_arch", return_value="pascal"):
+                args = _torch_setup._torch_install_args()
+            self.assertIn("torch==2.4.1", args)
+            self.assertIn(_torch_setup.CU121, args)
