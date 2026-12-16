@@ -60,6 +60,15 @@ def sol_available(cli, gpu):
             and not _is_non_cuda_manifest(cli))
 
 
+def spark_available(cli, gpu):
+    """sd.cpp PR #2591 CUDA Spark-Attn (top-20% sparse video attention, SM80+)."""
+    from .engine import sdcpp
+    return (gpu_supported(gpu) and cli is not None
+            and '--attn-type' in sdcpp.supported_options(cli)
+            and 'spark' in sdcpp.binary_help(cli).lower()
+            and not _is_non_cuda_manifest(cli))
+
+
 def availability(cli, gpu_index=None, *, all_gpus=False):
     """GPU/CLI eligibility, not a benchmark or proof of compiled CUDA kernels."""
     from .engine import sdcpp

@@ -61,6 +61,18 @@ VIDEO_MODES: tuple[tuple[str, str], ...] = (
     ("📝 T2VA (Text → Video + Audio)", "t2va"),
     ("🖼️ I2VA / FL2VA (First / Last Frame → Video + Audio)", "fl2va"),
     ("🎨 Ref2VA (Reference Image → Video + Audio)", "ref2va"),
+    ("⏩ Extend (Continue Video + Audio)", "extend"),
+)
+
+OVERLAP_PRESETS: tuple[tuple[str, int], ...] = (
+    ("22 frames (~0.9 s · recommended smooth transition)", 22),
+    ("5 frames (~0.2 s · minimal overlap · more new content)", 5),
+)
+
+ATTN_MODES: tuple[tuple[str, str], ...] = (
+    ("Default (Flash / Settings)", "auto"),
+    ("Sol-Attn (Ampere RTX 30xx+ · block-sparse H3)", "sol"),
+    ("Spark-Attn (Ampere RTX 30xx+ · top-20% sparse · build 1231+)", "spark"),
 )
 
 
@@ -68,7 +80,7 @@ def preferred_diffusion_for_mode(mode: str, current_key: str | None = None) -> s
     """Keep current checkpoint when compatible with `mode`, otherwise pick an installed or default match."""
     wanted_kind = "ref2va" if mode == "ref2va" else "fl2va"
     cur = DIFFUSION_VARIANTS.get(current_key or "")
-    if cur is not None and (mode == "t2va" or cur.kind == wanted_kind):
+    if cur is not None and (mode in ("t2va", "extend") or cur.kind == wanted_kind):
         return cur.key
     candidates = [e for e in DIFFUSION_VARIANTS.values() if e.kind == wanted_kind]
     for entry in candidates:

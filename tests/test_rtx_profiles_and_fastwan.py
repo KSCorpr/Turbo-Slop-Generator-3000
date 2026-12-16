@@ -205,7 +205,19 @@ class RtxProfilesAndFastWanTests(unittest.TestCase):
         accordions = [b for b in demo.blocks.values() if isinstance(b, gr.Accordion)]
         self.assertEqual(accordions, [])
         elem_ids = {getattr(b, "elem_id", None) for b in demo.blocks.values()}
-        self.assertTrue({"fastwan-prompt", "fastwan-run", "fastwan-install", "fastwan-output"}.issubset(elem_ids))
+        self.assertTrue({"fastwan-prompt", "fastwan-run", "fastwan-install", "fastwan-output", "fastwan-spark-attn"}.issubset(elem_ids))
+
+        # Spark-Attn emits --attn-type diffusion=spark on Ampere+ (RTX 3060) when supported.
+        self.cards.return_value = (GTX, RTX)
+        self._tiny_pack("q8")
+        spark_help = HELP + " --attn-type auto|flash|sage|int8|sol|spark|off"
+        with patch.object(sdcpp, "binary_help", return_value=spark_help), \
+             patch.object(sdcpp, "run", side_effect=sdcpp.EngineError("stop")) as run:
+            with self.assertRaisesRegex(sdcpp.EngineError, "stop"):
+                motion.render("Waves", None, "wide", "finish", 5, "static", 7, spark_attn=True, log=lambda _: None)
+        cmd_spark = run.call_args.args[0]
+        self.assertIn("--attn-type", cmd_spark)
+        self.assertEqual(cmd_spark[cmd_spark.index("--attn-type") + 1], "diffusion=spark")
 
 
 if __name__ == "__main__":

@@ -88,7 +88,7 @@ def png_sequence(avi: Path, expected: int, log, check) -> Path:
 
 
 def render(prompt, start, aspect, quality, seconds, motion, seed, variant="auto",
-           export_png=False, *, log=print, check=lambda: None):
+           export_png=False, spark_attn=False, *, log=print, check=lambda: None):
     prompt = (prompt or "").strip()
     if not prompt:
         raise ValueError("Describe what should move in the shot.")
@@ -110,10 +110,19 @@ def render(prompt, start, aspect, quality, seconds, motion, seed, variant="auto"
     if not required.issubset(known):
         raise sdcpp.EngineError("FastWan requires a recent sd.cpp build with video and sigma support. "
                                 "Run update.bat --engine, then restart.")
+    attn_type = ""
+    if spark_attn:
+        from .. import sage_attention
+        sel_gpu = hardware.select_gpu(hardware.detect_gpus(), gpu)
+        if sage_attention.spark_available(cli, sel_gpu):
+            attn_type = "spark"
+        elif log:
+            log("Spark-Attn skipped: requires an Ampere+ GPU (RTX 30xx+) and sd.cpp build 1231+ with --attn-type spark.")
     files = catalog.verified(variant, log=log, check=check)
     settings.ensure_dirs()
     output = sdcpp.unique_output("fastwan", "avi")
-    log(f"FastWan 2.2 · {variant.upper()} · {w} × {h} · {frames} frames · {FPS} fps · seed {seed}")
+    attn_note = " · Spark-Attn" if attn_type == "spark" else ""
+    log(f"FastWan 2.2 · {variant.upper()} · {w} × {h} · {frames} frames · {FPS} fps · seed {seed}{attn_note}")
     with tempfile.TemporaryDirectory(dir=settings.TMP_DIR, prefix="fastwan-") as folder:
         init = prepare_frame(start, Path(folder) / "first.png", (w, h)) if start else None
         req = sdcpp.VideoRequest(
@@ -121,7 +130,7 @@ def render(prompt, start, aspect, quality, seconds, motion, seed, variant="auto"
             seed=seed, video_frames=frames, cfg_scale=1.0, steps=3, sampler="lcm",
             sigmas=SIGMAS, gpu_index=gpu, max_vram=_budget(prefs, gpu),
             max_ram=sdcpp.max_ram_arg(prefs.get("max_ram") or ""),
-            flash_attn_mode="off,diffusion=on", temporal_tiling=True,
+            flash_attn_mode="off,diffusion=on", attn_type=attn_type, temporal_tiling=True,
             flags=dict(diffusion_fa=True, offload_to_cpu=True, vae_tiling=True),
             extra_flags=["--vae-tile-size", "256x256"])
         check()

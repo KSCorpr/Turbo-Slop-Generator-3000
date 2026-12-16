@@ -102,6 +102,7 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                 )
 
         last_seed_state = gr.State(None)
+        last_video_state = gr.State(None)
 
         with gr.Row():
             with gr.Column(scale=3):
@@ -175,11 +176,12 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                         label="INT8 DiT GEMM (GGUF speedup · build 1152+)",
                         scale=1,
                     )
-                    sol_attn = gr.Checkbox(
-                        value=False,
-                        label="Sol-Attn (Ampere RTX 30xx+ · faster H3 attention)",
-                        elem_id="h3v-sol-attn",
-                        scale=1,
+                    attn_mode = gr.Dropdown(
+                        list(catalog.ATTN_MODES),
+                        value="auto",
+                        label="Sparse attention (Ampere+)",
+                        elem_id="h3v-attn-mode",
+                        scale=2,
                     )
 
                 with gr.Group():
@@ -216,6 +218,19 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                             height=160,
                             visible=False,
                         )
+                        extend_src = gr.Video(
+                            label="Source video to extend (MP4 / AVI)",
+                            elem_id="h3v-extend-video",
+                            height=180,
+                            visible=False,
+                        )
+                    overlap_frames = gr.Dropdown(
+                        list(catalog.OVERLAP_PRESETS),
+                        value=22,
+                        label="Audio/video overlap (seamless context)",
+                        elem_id="h3v-overlap",
+                        visible=False,
+                    )
 
                 with gr.Row():
                     hires_enable = gr.Checkbox(
@@ -259,6 +274,12 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                     label="Generated video (24 fps + stereo audio)",
                     elem_id="h3v-result",
                 )
+                with gr.Row():
+                    send_extend_btn = gr.Button(
+                        "⏩ Extend this video",
+                        size="sm",
+                        elem_id="h3v-send-extend",
+                    )
                 download = gr.File(label="Download MP4", interactive=False)
                 log = gr.Textbox(
                     label="Log",
@@ -282,6 +303,12 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                     "**Ref2VA:** Provide a **Reference image** (and mention `<Picture 1>` in the prompt) "
                     "using a `Ref2VA` checkpoint."
                 )
+            elif mode == "extend":
+                hint = (
+                    "**Extend (Video + Audio Continuation):** Anchors the trailing video & stereo audio "
+                    "overlap in latent space (zero-loss `.npy` when chaining H3 clips, or automatic tail "
+                    "encoding for any uploaded MP4/AVI) and stitches the continuation seamlessly."
+                )
             else:
                 hint = (
                     "**T2VA (Text → Video + Audio):** Generates video and stereo audio from your prompt alone "
@@ -293,13 +320,48 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                 gr.update(visible=(mode == "fl2va")),
                 gr.update(visible=(mode == "fl2va")),
                 gr.update(visible=(mode == "ref2va")),
+                gr.update(visible=(mode == "extend")),
+                gr.update(visible=(mode == "extend")),
                 _status_text(target_diff, enc_k, vae_k, up_k, ad_k),
             )
 
         video_mode.change(
             _on_mode_change,
             inputs=[video_mode, diffusion, encoder, vae, hires_upscaler, adapter],
-            outputs=[diffusion, mode_hint, init_img, end_img, ref_img, ready_md],
+            outputs=[diffusion, mode_hint, init_img, end_img, ref_img, extend_src, overlap_frames, ready_md],
+            queue=False,
+        )
+
+        def _send_to_extend(last_vid, cur_diff, enc_k, vae_k, up_k, ad_k):
+            if not last_vid or not Path(str(last_vid)).is_file():
+                return (
+                    gr.update(), gr.update(), gr.update(), gr.update(), gr.update(),
+                    gr.update(), gr.update(), gr.update(), gr.update(),
+                    "No generated video yet — generate a clip first or upload one in Extend mode.",
+                )
+            diff_u, hint, first_u, last_u, ref_u, _, ov_u, ready_t = _on_mode_change(
+                "extend", cur_diff, enc_k, vae_k, up_k, ad_k
+            )
+            return (
+                gr.update(value="extend"),
+                diff_u,
+                hint,
+                first_u,
+                last_u,
+                ref_u,
+                gr.update(value=str(last_vid), visible=True),
+                ov_u,
+                ready_t,
+                f"⏩ Loaded `{Path(str(last_vid)).name}` into Extend mode — update the prompt for what happens next and click Generate.",
+            )
+
+        send_extend_btn.click(
+            _send_to_extend,
+            inputs=[last_video_state, diffusion, encoder, vae, hires_upscaler, adapter],
+            outputs=[
+                video_mode, diffusion, mode_hint, init_img, end_img, ref_img,
+                extend_src, overlap_frames, ready_md, status,
+            ],
             queue=False,
         )
 
@@ -349,10 +411,12 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
             seed_v,
             temp_tile,
             int8_gemm,
-            sol_on,
+            attn_val,
             first_im,
             last_im,
             ref_im,
+            ext_vid,
+            ov_frames,
             hires_on,
             hires_up_k,
             hires_str,
@@ -364,7 +428,7 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
             def _job(report):
                 with tempfile.TemporaryDirectory(prefix="h3v-", dir=settings.TMP_DIR) as tmp:
                     tmp_dir = Path(tmp)
-                    init_p = end_p = None
+                    init_p = end_p = ext_p = None
                     refs_p: list[Path] = []
                     if mode_val == "fl2va":
                         if isinstance(first_im, Image.Image):
@@ -378,6 +442,11 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                             rp = tmp_dir / "ref1.png"
                             ref_im.convert("RGB").save(rp)
                             refs_p.append(rp)
+                    elif mode_val == "extend":
+                        raw_vid = ext_vid.get("video") if isinstance(ext_vid, dict) else ext_vid
+                        if not raw_vid:
+                            raise ValueError("Choose or upload a source video to extend first.")
+                        ext_p = Path(str(raw_vid))
                     return engine.generate_video(
                         prompt=prompt_txt,
                         diffusion_key=diff_k,
@@ -392,6 +461,8 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                         init_image=init_p,
                         end_image=end_p,
                         ref_images=refs_p or None,
+                        extend_video=ext_p,
+                        overlap_frames=int(ov_frames or 22),
                         attn_chunk_budget=float(chunk_v) or None,
                         temporal_tiling=bool(temp_tile),
                         hires_enable=bool(hires_on),
@@ -400,7 +471,7 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                         hires_steps=int(hires_st),
                         hires_upscaler=hires_up_k,
                         int8_gguf_gemm=bool(int8_gemm),
-                        sol_attn=bool(sol_on),
+                        attn_mode=str(attn_val or "auto"),
                         log=report,
                     )
 
@@ -413,9 +484,10 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                         str(out_path),
                         text,
                         used_seed,
+                        str(out_path),
                     )
                 else:
-                    yield state, gr.update(), gr.update(), text, gr.update()
+                    yield state, gr.update(), gr.update(), text, gr.update(), gr.update()
 
         evt = run_btn.click(
             do_h3_video,
@@ -433,16 +505,18 @@ def build_h3_video_tab(tab_id: str = "minimax-h3-video") -> None:
                 seed,
                 temporal_tiling,
                 int8_gguf_gemm,
-                sol_attn,
+                attn_mode,
                 init_img,
                 end_img,
                 ref_img,
+                extend_src,
+                overlap_frames,
                 hires_enable,
                 hires_upscaler,
                 hires_target,
                 hires_steps,
             ],
-            outputs=[status, video_out, download, log, last_seed_state],
+            outputs=[status, video_out, download, log, last_seed_state, last_video_state],
             **widgets.GPU_QUEUE,
         )
         widgets.stop_into_status(stop_btn, sdcpp.cancel_active, status, [evt])

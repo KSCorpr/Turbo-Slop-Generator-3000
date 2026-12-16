@@ -46,6 +46,13 @@ HYPERFLOW_SIGMAS: dict[int, str] = {
     8: "hyperflow-h3-flash-8",
 }
 
+# Exact sigma schedules from sd.cpp examples/common/common.cpp (include video shift 12).
+HYPERFLOW_SIGMA_VALUES: dict[int, tuple[float, ...]] = {
+    4: (1.0, 0.962575853, 0.755781889, 0.312497854, 0.0),
+    6: (1.0, 0.982655942, 0.914642572, 0.674755692, 0.385223746, 0.159055337, 0.0),
+    8: (1.0, 0.993909776, 0.9842875, 0.966063678, 0.923076928, 0.834942341, 0.696852028, 0.468753338, 0.0),
+}
+
 # pi-H3 1.5 official schedule: max_raw_t=1.0, final_step_size_scale=0.5 (video shift 12, audio shift 3).
 PI_H3_1_5_RAW_SIGMAS: dict[str, tuple[int, tuple[float, ...]]] = {
     "pi-h3-1.5-4step": (4, (1.0, 0.7142857143, 0.4285714286, 0.1428571429, 0.0)),
@@ -66,6 +73,14 @@ def align_frames(frames: int) -> int:
         return 5
     k = (n - 5 + 16) // 17
     return 17 * k + 5
+
+
+def align_overlap(frame_count: int, requested: int) -> int:
+    """Align continuation overlap downward to an H3 VAE boundary (`5 + 17k`, <= half of clip)."""
+    limit = min(max(0, int(requested)), int(frame_count) // 2)
+    if limit < 5:
+        return 0
+    return 5 + 17 * ((limit - 5) // 17)
 
 
 def memory_plan(
@@ -196,6 +211,7 @@ def build_pi_h3_dgl_script(
     raw_sigmas: tuple[float, ...],
     init_image: Path | None = None,
     end_image: Path | None = None,
+    save_latent_path: Path | None = None,
     model_args: str = "",
     linear_type: str = "",
     sage_attn: bool = False,
@@ -215,7 +231,7 @@ def build_pi_h3_dgl_script(
         dit_opts.append(f"model_args = {q(model_args)}")
     if linear_type == "dit=i8":
         dit_opts.append('linear_type = "i8"')
-    if attn_type in ("sol", "int8"):
+    if attn_type in ("sol", "spark", "int8"):
         dit_opts.append(f'attn_type = "{attn_type}"')
     elif sage_attn:
         dit_opts.append("sage_attn = true")
@@ -268,6 +284,8 @@ fn h3_reference_noise(latent, seed) {
         else ""
     )
     temp_flag = "true" if temporal_tiling else "false"
+    latent_var = f"\n    save_latent_path = {q(save_latent_path)}" if save_latent_path else ""
+    latent_save = "\n    tensor::save(save_latent_path, latent)" if save_latent_path else ""
 
     return f"""# version: 0.0.0
 # Auto-generated MiniMax H3 pi-H3 1.5 script (T2VA / FL2VA)
@@ -278,7 +296,7 @@ var {{
     text_path = {q(text_path)}
     vae_path = {q(vae_path)}
     audio_vae_path = {q(audio_vae_path)}
-    output_path = {q(output_path)}
+    output_path = {q(output_path)}{latent_var}
     prompt = {q(prompt)}
     seed = {int(seed)}
     width = {int(width)}
@@ -311,7 +329,7 @@ fn main() {{
     audio_carrier = tensor::mul(audio_noise, 4 - 3 * sigmas[0])
     audio_tail = tensor::pad(audio_carrier, [0, plane_size * tail_channels - audio_count])
     start = tensor::concat([video_noise, tensor::reshape(audio_tail, tail_shape)], axis = 3)
-    latent = sample(start, sigmas, predict = predict, method = "euler", rng = rng)
+    latent = sample(start, sigmas, predict = predict, method = "euler", rng = rng){latent_save}
 
     video_latent = latent[:, :, :video_shape[2], :video_shape[3]]
     output_frames = vae_decode(vae, dit_to_vae_latents(vae, video_latent), tiling = vae_tiling)
@@ -321,6 +339,258 @@ fn main() {{
     audio = audio_vae_decode(audio_vae, sound_latent)
     video::save(output_path, {{frames = output_frames, fps_num = fps, fps_den = 1}}, audio = audio, trim_audio = true)
     return {{video = {{frames = output_frames, fps_num = fps, fps_den = 1}}, audio = audio}}
+}}
+"""
+
+
+def _latent_meta_path(video_path: Path) -> Path:
+    return video_path.with_suffix(".latent.json")
+
+
+def _write_latent_meta(video_path: Path, *, width: int, height: int, frames: int) -> None:
+    try:
+        _latent_meta_path(video_path).write_text(
+            json.dumps({"width": int(width), "height": int(height), "frames": int(frames)}),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _find_matching_latent(source_video: Path, *, width: int, height: int, frames: int) -> Path | None:
+    """Return a lossless `.npy` AV latent sidecar only if its canvas/frame shape matches."""
+    latent_path = source_video.with_suffix(".npy")
+    meta_path = _latent_meta_path(source_video)
+    if not latent_path.is_file() or not latent_path.stat().st_size or not meta_path.is_file():
+        return None
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        int(meta.get("width", -1)) == int(width)
+        and int(meta.get("height", -1)) == int(height)
+        and int(meta.get("frames", -1)) == int(frames)
+    ):
+        return latent_path
+    return None
+
+
+def build_extend_dgl_script(
+    *,
+    model_path: Path,
+    text_path: Path,
+    vae_path: Path,
+    audio_vae_path: Path,
+    output_b_path: Path,
+    save_latent_path: Path,
+    prompt: str,
+    width: int,
+    height: int,
+    frames: int,
+    overlap_frames: int,
+    steps: int,
+    seed: int,
+    source_latent_path: Path | None = None,
+    tail_avi_path: Path | None = None,
+    adapter_path: Path | None = None,
+    raw_sigmas: tuple[float, ...] | None = None,
+    sigmas_values: tuple[float, ...] | None = None,
+    model_args: str = "",
+    linear_type: str = "",
+    sage_attn: bool = False,
+    attn_type: str = "",
+    temporal_tiling: bool = True,
+) -> str:
+    """Render an sd.cpp DGL script for seamless MiniMax H3 audio+video continuation.
+
+    Follows upstream `dgl-templates/minimax_h3/minimax-h3-av-continuation.dgl`:
+    - Anchors the carried video+audio overlap (`mask = 0`) and denoises new frames (`mask = 1`).
+    - Path A (`source_latent_path`): loads the previous `.npy` AV latent directly (zero VAE loss).
+    - Path B (`tail_avi_path`): encodes the extracted tail clip via `vae_encode` + `audio_vae_encode`.
+    - Saves the new segment's AV latent to `save_latent_path` so chained extends stay lossless.
+    """
+    if source_latent_path is None and tail_avi_path is None:
+        raise ValueError("Extend requires either source_latent_path or tail_avi_path.")
+    q = lambda value: json.dumps(str(value))
+    dit_opts = [
+        'family = "minimax_h3"',
+        'params_backend = "cpu"',
+        'flash_attn_mode = "on"',
+    ]
+    if adapter_path is not None:
+        dit_opts.insert(2, f"weights_override = {q(adapter_path)}")
+    if model_args:
+        dit_opts.append(f"model_args = {q(model_args)}")
+    if linear_type == "dit=i8":
+        dit_opts.append('linear_type = "i8"')
+    if attn_type in ("sol", "spark", "int8"):
+        dit_opts.append(f'attn_type = "{attn_type}"')
+    elif sage_attn:
+        dit_opts.append("sage_attn = true")
+
+    extra_vars: list[str] = []
+    if adapter_path is not None:
+        extra_vars.append(f"    adapter_path = {q(adapter_path)}")
+    if source_latent_path is not None:
+        extra_vars.append(f"    source_latent_path = {q(source_latent_path)}")
+    if tail_avi_path is not None:
+        extra_vars.append(f"    tail_avi_path = {q(tail_avi_path)}")
+    extra_vars_block = ("\n" + "\n".join(extra_vars)) if extra_vars else ""
+
+    if adapter_path is not None:
+        load_model_block = (
+            f"    base_model = load_dit(model_path, {', '.join(dit_opts)})\n"
+            "    model = apply_lora(base_model, load_lora(adapter_path), weight = 1.0)"
+        )
+    else:
+        load_model_block = f"    model = load_dit(model_path, {', '.join(dit_opts)})"
+
+    if source_latent_path is not None:
+        cont_block = (
+            "    prev_latent = tensor::load(source_latent_path)\n"
+            "    continuation = continuation_from_latent(prev_latent, video_shape, audio_shape, video_overlap, audio_overlap)"
+        )
+    else:
+        cont_block = (
+            "    tail_clip = video::load(tail_avi_path, max_frames = trim_frames, fps_num = fps, fps_den = 1, audio = true)\n"
+            "    tail_pixels = image::to_f32(tail_clip.video.frames, channels = 3)\n"
+            "    video_tail = vae_to_dit_latents(vae, vae_encode(vae, tail_pixels, rng = rng, tiling = vae_tiling))\n"
+            "    audio_tail = tensor::mul(audio_vae_encode(audio_vae, tail_clip.audio.samples, sample_rate = tail_clip.audio.sample_rate), audio_scale)\n"
+            "    continuation = continuation_from_tail(video_tail, audio_tail, video_shape, audio_shape, video_overlap, audio_overlap)"
+        )
+
+    if raw_sigmas is not None:
+        raw_vec = ", ".join(f"{x:.10g}" for x in raw_sigmas)
+        sigmas_block = (
+            f'    raw = tensor::vector([{raw_vec}], dtype = "f32")\n'
+            "    sigmas = tensor::div(tensor::mul(raw, 12), tensor::affine(raw, scale = 11, offset = 1))"
+        )
+    elif sigmas_values is not None:
+        sig_vec = ", ".join(f"{x:.10g}" for x in sigmas_values)
+        sigmas_block = f'    sigmas = tensor::vector([{sig_vec}], dtype = "f32")'
+    else:
+        sigmas_block = '    sigmas = make_sigmas(predict, latent = continuation.base, steps = steps, scheduler = "discrete")'
+
+    temp_flag = "true" if temporal_tiling else "false"
+    return f"""# version: 0.0.0
+# Auto-generated MiniMax H3 Audio/Video Continuation script (Extend)
+
+var {{
+    model_path = {q(model_path)}
+    text_path = {q(text_path)}
+    vae_path = {q(vae_path)}
+    audio_vae_path = {q(audio_vae_path)}
+    output_b_path = {q(output_b_path)}
+    save_latent_path = {q(save_latent_path)}{extra_vars_block}
+    prompt = {q(prompt)}
+    seed = {int(seed)}
+    width = {int(width)}
+    height = {int(height)}
+    frames = {int(frames)}
+    overlap_frames = {int(overlap_frames)}
+    steps = {int(steps)}
+    fps = {int(FPS)}
+    audio_scale = 4
+}}
+
+fn aligned_overlap(frame_count, requested) {{
+    limit = math::min(requested, math::floor(frame_count / 2))
+    aligned = 5 + 17 * math::floor((limit - 5) / 17)
+    return aligned - math::min(aligned, 0)
+}}
+
+fn pack_av(video, audio, pad_value) {{
+    shape = tensor::shape(video)
+    count = tensor::numel(audio)
+    tail_channels = math::ceil_div(count, shape[0] * shape[1] * shape[2])
+    tail_shape = [shape[0], shape[1], shape[2], tail_channels, 1]
+    flat = tensor::reshape(audio, [count])
+    padded = tensor::pad(flat, [0, math::product(tail_shape) - count], value = pad_value)
+    return tensor::concat([video, tensor::reshape(padded, tail_shape)], axis = 3)
+}}
+
+fn unpack_audio(packed, channels, audio_shape) {{
+    tail = packed[:, :, :, channels:]
+    flat = tensor::reshape(tail, [tensor::numel(tail)])
+    return tensor::reshape(flat[:math::product(audio_shape)], audio_shape)
+}}
+
+fn continuation_from_latent(latent, video_shape, audio_shape, video_overlap, audio_overlap) {{
+    video_start = video_shape[2] - video_overlap
+    audio_start = audio_shape[0] - audio_overlap
+    video_tail = latent[:, :, video_start:, :video_shape[3]]
+    audio = unpack_audio(latent, video_shape[3], audio_shape)
+    audio_tail = audio[audio_start:, :, :, :]
+
+    video_pad = [0, 0, 0, 0, 0, video_start]
+    audio_pad = [0, audio_start]
+    video_base = tensor::pad(video_tail, video_pad)
+    audio_base = tensor::pad(audio_tail, audio_pad)
+    video_mask = tensor::pad(tensor::zeros_like(video_tail), video_pad, value = 1)
+    audio_mask = tensor::pad(tensor::zeros_like(audio_tail), audio_pad, value = 1)
+    return {{base = pack_av(video_base, audio_base, 0), mask = pack_av(video_mask, audio_mask, 1)}}
+}}
+
+fn continuation_from_tail(video_tail, audio_tail, video_shape, audio_shape, video_overlap, audio_overlap) {{
+    v_len = math::min(tensor::shape(video_tail)[2], video_overlap)
+    a_len = math::min(tensor::shape(audio_tail)[0], audio_overlap)
+    v_slice = video_tail[:, :, :v_len, :video_shape[3]]
+    a_slice = audio_tail[:a_len, :, :, :]
+
+    video_pad = [0, 0, 0, 0, 0, video_shape[2] - v_len]
+    audio_pad = [0, audio_shape[0] - a_len]
+    video_base = tensor::pad(v_slice, video_pad)
+    audio_base = tensor::pad(a_slice, audio_pad)
+    video_mask = tensor::pad(tensor::zeros_like(v_slice), video_pad, value = 1)
+    audio_mask = tensor::pad(tensor::zeros_like(a_slice), audio_pad, value = 1)
+    return {{base = pack_av(video_base, audio_base, 0), mask = pack_av(video_mask, audio_mask, 1)}}
+}}
+
+fn segment_media(decoded_frames, sound, fps, trim_frames) {{
+    frames_kept = tensor::shape(decoded_frames)[3] - trim_frames
+    sample_start = math::floor(trim_frames * sound.sample_rate / fps)
+    sample_count = math::floor(frames_kept * sound.sample_rate / fps)
+    return {{
+        video = {{frames = decoded_frames[:, :, :, trim_frames:], fps_num = fps, fps_den = 1}},
+        audio = {{samples = sound.samples[:, sample_start:sample_start + sample_count], sample_rate = sound.sample_rate}}
+    }}
+}}
+
+fn main() {{
+{load_model_block}
+    text = load_text_encoder(text_path, family = "minimax_h3", params_backend = "cpu", flash_attn_mode = "on")
+    vae = load_vae(vae_path, family = "minimax_h3", params_backend = "cpu", flash_attn_mode = "on")
+    audio_vae = load_audio_vae(audio_vae_path, family = "minimax_h3", params_backend = "cpu")
+    vae_tiling = tiling(enabled = true, temporal_tiling = {temp_flag})
+
+    requested_frames = 5 + (frames - math::min(frames, 5))
+    video_shape = latent_shape(vae, width = width, height = height, frames = requested_frames)
+    video_length = video_shape[2]
+    frame_count = 4 * video_length - 3 * math::ceil_div(video_length, 5)
+    audio_length = math::ceil_div(frame_count * 40, fps)
+    audio_shape = [audio_length, 2, 32, 1]
+    trim_frames = aligned_overlap(frame_count, overlap_frames)
+    video_overlap = math::ceil_div(trim_frames * 5, 17)
+    audio_overlap = math::ceil_div(trim_frames * 40, fps)
+
+    rng = make_rng("cpu", seed = seed)
+{cont_block}
+    condition = encode_prompt(text, prompt, width = width, height = height)
+    predict = predictor(model, condition, audio_length = audio_length, video_sigma_shift = 12, audio_sigma_shift = 3)
+{sigmas_block}
+    start = add_noise(predict, continuation.base, tensor::randn_like(continuation.base, rng = rng), sigma = sigmas[0])
+    latent = sample(start, sigmas, predict = predict, method = "euler", rng = rng,
+                    base = continuation.base, denoise_mask = continuation.mask)
+    saved_latent = tensor::save(save_latent_path, latent)
+
+    video_latent = dit_to_vae_latents(vae, latent[:, :, :video_shape[2], :video_shape[3]])
+    decoded_frames = vae_decode(vae, video_latent, tiling = vae_tiling)
+    audio_latent = tensor::div(unpack_audio(latent, video_shape[3], audio_shape), audio_scale)
+    sound = audio_vae_decode(audio_vae, audio_latent)
+    media = segment_media(decoded_frames, sound, fps, trim_frames)
+    saved_b = video::save(output_b_path, media.video, audio = media.audio)
+    return {{output_b_path = saved_b, save_latent_path = saved_latent}}
 }}
 """
 
@@ -341,6 +611,8 @@ def generate_video(
     init_image: Path | None = None,
     end_image: Path | None = None,
     ref_images: list[Path] | None = None,
+    extend_video: Path | None = None,
+    overlap_frames: int = 22,
     attn_chunk_budget: float | None = None,
     temporal_tiling: bool = True,
     hires_enable: bool = False,
@@ -351,9 +623,10 @@ def generate_video(
     hires_upscaler: str = catalog.DEFAULT_HIRES_UPSCALER,
     int8_gguf_gemm: bool = True,
     sol_attn: bool = False,
+    attn_mode: str = "",
     log: Callable[[str], None] | None = None,
 ) -> tuple[Path, int]:
-    """Generate a MiniMax H3 MP4/AVI video (with stereo audio) via `sd-cli`."""
+    """Generate or extend a MiniMax H3 MP4/AVI video (with stereo audio) via `sd-cli`."""
     clean_prompt = (prompt or "").strip()
     if not clean_prompt:
         raise ValueError("Enter a video prompt first.")
@@ -374,6 +647,11 @@ def generate_video(
     if adapter_key not in catalog.ADAPTER_VARIANTS:
         raise ValueError(f"Unknown MiniMax H3 speed adapter: {adapter_key}")
 
+    source_video = Path(extend_video) if extend_video else None
+    is_extend = source_video is not None
+    if is_extend and not source_video.is_file():
+        raise ValueError(f"Source video to extend was not found: {source_video}")
+
     adapter_entry = catalog.ADAPTER_VARIANTS[adapter_key]
     use_pi_h3 = adapter_entry is not None
     if use_pi_h3:
@@ -387,9 +665,9 @@ def generate_video(
     needed_entries = [diff_entry, enc_entry, vae_entry, catalog.AUDIO_VAE]
     if adapter_entry is not None:
         needed_entries.append(adapter_entry)
-    if not use_pi_h3 and hires_enable and not (init_image or end_image) and upscaler_entry is not None:
+    if not (use_pi_h3 or is_extend) and hires_enable and not (init_image or end_image) and upscaler_entry is not None:
         needed_entries.append(upscaler_entry)
-    _check_engine(sd_cli, needed_entries, require_dgl=use_pi_h3)
+    _check_engine(sd_cli, needed_entries, require_dgl=(use_pi_h3 or is_extend))
 
     files = catalog.resolve_files(diffusion_key, encoder_key, vae_key)
     missing = [role for role, path in files.items() if path is None]
@@ -403,18 +681,21 @@ def generate_video(
         )
 
     refs = [Path(p) for p in (ref_images or []) if p]
-    if diff_entry.kind == "ref2va" and (init_image or end_image):
-        raise ValueError(
-            "Ref2VA checkpoints use reference images (-r) and cannot be combined with First/Last frame."
-        )
-    if diff_entry.kind == "fl2va" and refs:
-        raise ValueError(
-            "FL2VA checkpoints use First/Last frame conditioning. Switch to a Ref2VA checkpoint for reference images."
-        )
+    if not is_extend:
+        if diff_entry.kind == "ref2va" and (init_image or end_image):
+            raise ValueError(
+                "Ref2VA checkpoints use reference images (-r) and cannot be combined with First/Last frame."
+            )
+        if diff_entry.kind == "fl2va" and refs:
+            raise ValueError(
+                "FL2VA checkpoints use First/Last frame conditioning. Switch to a Ref2VA checkpoint for reference images."
+            )
 
     w = align_dimension(width)
     h = align_dimension(height)
     frames = align_frames(video_frames)
+    if is_extend and frames < 22:
+        raise ValueError("Choose at least 22 frames per segment when extending a video.")
     try:
         s = int(seed)
     except (TypeError, ValueError):
@@ -423,7 +704,7 @@ def generate_video(
         s = random.randint(0, 2**31 - 1)
 
     prefs = settings.load_prefs()
-    two_pass = hires_enable and not (use_pi_h3 or init_image or end_image)
+    two_pass = hires_enable and not (use_pi_h3 or is_extend or init_image or end_image)
     plan = memory_plan(
         sd_cli, prefs, attn_chunk_budget=attn_chunk_budget, frames=frames,
         width=max(w, align_dimension(hires_width)) if two_pass else w,
@@ -440,7 +721,13 @@ def generate_video(
 
     known_opts = sdcpp.supported_options(sd_cli)
     eff_attn_type = ""
-    if sol_attn:
+    wanted_attn = (attn_mode or ("sol" if sol_attn else "auto")).strip().lower()
+    if wanted_attn == "spark":
+        if sage_attention.spark_available(sd_cli, sel_gpu):
+            eff_attn_type = "spark"
+        elif log:
+            log("Spark-Attn skipped: requires an Ampere+ GPU (RTX 30xx+) and sd.cpp build 1231+ with --attn-type spark.")
+    elif wanted_attn == "sol":
         if sage_attention.sol_available(sd_cli, sel_gpu):
             eff_attn_type = "sol"
         elif log:
@@ -450,7 +737,8 @@ def generate_video(
     eff_sage_attn = not eff_attn_type and sage_attention.requested(
         sd_cli, plan["gpu_index"], prefs, log)
     mode_tag = (
-        "Ref2VA" if refs
+        "Extend" if is_extend
+        else "Ref2VA" if refs
         else "FL2VA" if (init_image and end_image)
         else "I2VA" if init_image
         else "T2VA"
@@ -458,11 +746,133 @@ def generate_video(
 
     settings.ensure_dirs()
 
+    if is_extend:
+        trim_frames = align_overlap(frames, overlap_frames)
+        if trim_frames < 5:
+            trim_frames = 5
+        final_mp4 = sdcpp.unique_output("h3-video-extend", "mp4")
+        save_latent_path = final_mp4.with_suffix(".npy")
+        matched_latent = _find_matching_latent(source_video, width=w, height=h, frames=frames)
+
+        raw_sigmas = None
+        sigmas_values = None
+        actual_steps = max(1, int(steps))
+        sig_label = "extend"
+        if use_pi_h3:
+            actual_steps, raw_sigmas = PI_H3_1_5_RAW_SIGMAS[adapter_key]
+            sig_label = f"extend+{adapter_key}"
+        elif diff_entry.hyperflow and actual_steps in HYPERFLOW_SIGMA_VALUES:
+            sigmas_values = HYPERFLOW_SIGMA_VALUES[actual_steps]
+            sig_label = f"extend+{HYPERFLOW_SIGMAS[actual_steps]}"
+
+        with tempfile.TemporaryDirectory(prefix="h3-extend-", dir=str(settings.TMP_DIR)) as tmp:
+            tmp_dir = Path(tmp)
+            part_b_avi = tmp_dir / "part_b.avi"
+            tail_avi_path = None
+            if matched_latent is not None:
+                if log:
+                    log(f"Extend source: reusing lossless AV latent sidecar `{matched_latent.name}` ({trim_frames}-frame overlap).")
+            else:
+                tail_avi_path = tmp_dir / "source_tail.avi"
+                if log:
+                    log(f"Extend source: extracting last {trim_frames} frames + stereo audio from `{source_video.name}`…")
+                video.extract_avi_tail(
+                    source_video,
+                    tail_avi_path,
+                    frames=trim_frames,
+                    width=w,
+                    height=h,
+                    fps=FPS,
+                    log=log,
+                )
+
+            script_path = tmp_dir / "h3_extend.dgl"
+            script_args = dict(
+                model_path=files["diffusion"],
+                text_path=files["encoder"],
+                vae_path=files["vae"],
+                audio_vae_path=files["audio_vae"],
+                output_b_path=part_b_avi,
+                save_latent_path=save_latent_path,
+                prompt=clean_prompt,
+                width=w,
+                height=h,
+                frames=frames,
+                overlap_frames=trim_frames,
+                steps=actual_steps,
+                seed=s,
+                source_latent_path=matched_latent,
+                tail_avi_path=tail_avi_path,
+                adapter_path=adapter_path if use_pi_h3 else None,
+                raw_sigmas=raw_sigmas,
+                sigmas_values=sigmas_values,
+                linear_type=linear_type,
+                sage_attn=eff_sage_attn,
+                attn_type=eff_attn_type,
+                temporal_tiling=bool(temporal_tiling),
+            )
+
+            def build_extend_dgl(attempt):
+                script = build_extend_dgl_script(**script_args, model_args=attempt["model_args"][0])
+                script_path.write_text(script, encoding="utf-8")
+                return sdcpp.build_dgl_cmd(
+                    sd_cli, script_path, auto_fit=attempt["auto_fit"],
+                    max_vram=attempt["max_vram"], max_ram=attempt["max_ram"])
+
+            if log:
+                extra_opt = " · INT8 DiT GEMM (i8)" if linear_type else ""
+                attn_opt = f" · attn={eff_attn_type}" if eff_attn_type else ""
+                added_frames = max(1, frames - trim_frames)
+                log(f"MiniMax H3 Video [Extend · +{added_frames} new frames / {trim_frames} overlap]: {diff_entry.label}")
+                log(f"GPU: {plan['gpu_name']} ({plan['vram_gb']:.0f} GB) · {plan['placement']}{extra_opt}{attn_opt}")
+                log(f"Canvas: {w}×{h} · {frames} frames segment (+{added_frames / FPS:.1f} s net @ {FPS} fps) · Seed: {s}")
+            _run_video(sd_cli, plan, build_extend_dgl, log, dgl=True)
+
+            if not part_b_avi.is_file():
+                candidates = sorted(tmp_dir.glob("part_b*"))
+                media = [p for p in candidates if p.suffix.lower() in {".avi", ".mp4", ".webm", ".mov"}]
+                if media:
+                    part_b_avi = media[0]
+                else:
+                    raise sdcpp.EngineError("sd-cli DGL finished without producing the continuation segment.")
+
+            if log:
+                log(f"Stitching `{source_video.name}` + continuation segment → `{final_mp4.name}` (H.264 + AAC)…")
+            video.concat_videos_mp4(
+                source_video,
+                part_b_avi,
+                final_mp4,
+                width=w,
+                height=h,
+                fps=FPS,
+                log=log,
+            )
+
+        if save_latent_path.is_file() and save_latent_path.stat().st_size:
+            _write_latent_meta(final_mp4, width=w, height=h, frames=frames)
+        _write_sidecar(
+            final_mp4,
+            prompt=clean_prompt,
+            diffusion=diff_entry.key,
+            encoder=enc_entry.key,
+            vae=vae_entry.key,
+            adapter=adapter_key,
+            width=w,
+            height=h,
+            frames=frames,
+            steps=actual_steps,
+            sigmas=sig_label,
+            seed=s,
+            hires=None,
+        )
+        return final_mp4, s
+
     if use_pi_h3:
         pi_steps, raw_sigmas = PI_H3_1_5_RAW_SIGMAS[adapter_key]
         # Official sd-cli builds do not link FFmpeg; write AVI natively (video + stereo PCM)
         # and transcode locally to browser-playable H.264 + AAC MP4 via imageio-ffmpeg.
         out_path = sdcpp.unique_output("h3-video-pih3", "avi")
+        save_latent_path = out_path.with_suffix(".npy")
         if hires_enable and log:
             log("Note: 2-stage latent hires is skipped when using pi-H3 1.5 adapters.")
         script_args = dict(
@@ -472,6 +882,7 @@ def generate_video(
             vae_path=files["vae"],
             audio_vae_path=files["audio_vae"],
             output_path=out_path,
+            save_latent_path=save_latent_path,
             prompt=clean_prompt,
             width=w,
             height=h,
@@ -510,6 +921,8 @@ def generate_video(
             else:
                 raise sdcpp.EngineError("sd-cli DGL finished without producing a video file.")
         out_path = _finalize_video_output(out_path, log=log)
+        if save_latent_path.is_file() and save_latent_path.stat().st_size:
+            _write_latent_meta(out_path, width=w, height=h, frames=frames)
         _write_sidecar(
             out_path,
             prompt=clean_prompt,

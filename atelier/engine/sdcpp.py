@@ -296,6 +296,10 @@ def memory_args(sd_cli: Path | None, req: "GenRequest") -> list[str]:
         from .. import hardware, sage_attention
         if sage_attention.sol_available(sd_cli, hardware.auto_profile(req.gpu_index).gpu):
             args += ["--attn-type", "diffusion=sol"]
+    elif req.attn_type == "spark":
+        from .. import hardware, sage_attention
+        if sage_attention.spark_available(sd_cli, hardware.auto_profile(req.gpu_index).gpu):
+            args += ["--attn-type", "diffusion=spark"]
     elif req.attn_type == "int8":
         from .. import sage_attention
         if sage_attention.int8_availability(sd_cli, req.gpu_index)[0]:

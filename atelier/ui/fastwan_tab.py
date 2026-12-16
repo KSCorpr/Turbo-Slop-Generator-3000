@@ -137,6 +137,11 @@ def build_fastwan_tab(tab_id: str = "fastwan-video") -> None:
                         label="Export lossless PNG sequence (.zip)",
                         elem_id="fastwan-export-png",
                     )
+                    spark_attn = gr.Checkbox(
+                        value=False,
+                        label="Spark-Attn (Ampere RTX 30xx+ · build 1231+)",
+                        elem_id="fastwan-spark-attn",
+                    )
 
                 with gr.Row():
                     run_btn = gr.Button(
@@ -197,7 +202,7 @@ def build_fastwan_tab(tab_id: str = "fastwan-video") -> None:
             **widgets.GPU_QUEUE,
         )
 
-        def do_fastwan(text, img, asp, qual, secs, mot, sd, var_choice, png_zip):
+        def do_fastwan(text, img, asp, qual, secs, mot, sd, var_choice, png_zip, spark_on):
             if not (text or "").strip():
                 raise gr.Error("Describe what should move in the shot.")
 
@@ -218,6 +223,7 @@ def build_fastwan_tab(tab_id: str = "fastwan-video") -> None:
                             seed=int(sd) if sd is not None else -1,
                             variant=var_choice,
                             export_png=bool(png_zip),
+                            spark_attn=bool(spark_on),
                             log=log,
                             check=_JOB.check,
                         )
@@ -239,7 +245,7 @@ def build_fastwan_tab(tab_id: str = "fastwan-video") -> None:
 
         run_btn.click(
             do_fastwan,
-            inputs=[prompt, start_image, aspect, quality, seconds, motion, seed, variant, export_png],
+            inputs=[prompt, start_image, aspect, quality, seconds, motion, seed, variant, export_png, spark_attn],
             outputs=[out_video, out_archive, run_status, log_box],
             **widgets.GPU_QUEUE,
         )
