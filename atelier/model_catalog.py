@@ -14,6 +14,7 @@ from . import (
     krea_distill,
     krea_realism_v2,
     kromoss,
+    ltx_video,
     model_store,
     moss_dmd,
     registry,
@@ -109,6 +110,11 @@ def packages(prefs=None):
                 "HyperFlow H3 Flash Q4_K_M (9.05 GB, 4-8 steps) + Sol-H3-VAE (1.99 GB) + shared H3 encoder "
                 "tuned for 11-12 GB GPUs (RTX 2080 Ti / RTX 3060) + 64 GB RAM.",
                 _h3_video_variants()),
+        Package(ltx_video.PACKAGE, "LTX-2.5 · 22B Video + Audio", "Video & 3D",
+                "Tools & 3D → LTX-2.5 Video + Audio. Synchronized 24 fps video + stereo audio via native sd-cli "
+                "(100% ungated Unsloth Dynamic 2.0 GGUF + Gemma 4 12B Q4_K_M/Q6_K + Conv VAE + Audio VAE + ×2 Spatial Upscaler). "
+                "Distilled runs in 8 + 3 steps (CFG 1.0) tuned for 11–12 GB GPUs + 64 GB RAM.",
+                ltx_video.VARIANTS),
         Package("seed:convrot","SeedVR2 · ConvRot","Video & 3D","Installs the native ConvRot runtime and only the selected model. All SeedVR2 variants reuse one VAE.",
                 tuple((key,key) for key in addons.SEED_CONVROT_MODELS)),
         Package("seed:classic","SeedVR2 · classic GGUF","Video & 3D","Legacy GGUF runtime, selected model and the same shared SeedVR2 VAE.",tuple((key,key) for key in addons.SEED_MODELS)),
@@ -194,6 +200,8 @@ def ready(key, variant=None):
         return comfy_backend.is_managed_installed()
     if key == fastwan.PACKAGE:
         return fastwan.ready(variant)
+    if key == ltx_video.PACKAGE:
+        return ltx_video.ready(variant)
     if key == "video:minimax-h3":
         from . import h3_video
         return h3_video.ready(variant)
@@ -262,6 +270,9 @@ def install(key, variant=None, log=print):
             taesd.install(key[6:], log)
         elif key == fastwan.PACKAGE:
             fastwan.verified(variant, download=True, check=JOB.check, log=log)
+        elif key == ltx_video.PACKAGE:
+            ltx_video.verified(variant, include_audio=True, include_upscaler=True,
+                               download=True, check=JOB.check, log=log)
         elif key == "video:minimax-h3":
             from . import h3_video
             h3_video.download_pack(diffusion_key=variant, log=log)

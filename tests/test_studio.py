@@ -290,7 +290,8 @@ class StudioWiringTests(unittest.TestCase):
 
     def test_every_inference_entry_uses_the_same_gpu_slot(self):
         names = {"do_generate", "run", "do_png_style", "do_h3_video",
-                 "install_h3_video", "do_fastwan", "install_fastwan",
+                 "install_h3_video", "do_ltx_video", "install_ltx_video",
+                 "do_fastwan", "install_fastwan",
                  "run_upscale", "install_ksr",
                  "generate_pbr_stream", "_install_ai",
                  "run_unlimited_svg_stream", "install_unlimited_svg",

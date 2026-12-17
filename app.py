@@ -223,6 +223,7 @@ from atelier.ui.library_tab import build_library_tab
 from atelier.ui.manage_tab import build_manage_tab
 from atelier.ui.png_style_tab import build_png_style_tab
 from atelier.ui.h3_video_tab import build_h3_video_tab
+from atelier.ui.ltx_video_tab import build_ltx_video_tab
 from atelier.ui.profile_bar import build_profile_bar
 from atelier.ui.settings_tab import build_settings_tab
 from atelier.ui.threed_tab import build_threed_tab
@@ -353,6 +354,7 @@ def build_app() -> gr.Blocks:
                     build_unlimited_svg_tab()
                     build_png_style_tab()
                     build_h3_video_tab()
+                    build_ltx_video_tab()
                     build_fastwan_tab()
                     build_threed_tab(pending_3d=pending_3d, tabs=tabs,
                                      parent_tabs=tool_tabs)

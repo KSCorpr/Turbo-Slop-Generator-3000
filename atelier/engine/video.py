@@ -110,7 +110,7 @@ def convert_saved_avi(name: str,
     if (not name or "/" in name or "\\" in name or Path(name).name != name
             or not name.startswith(OUTPUT_PREFIXES) or not name.endswith(".avi")):
         raise sdcpp.EngineError("Choose a saved AVI in System → Storage & help.")
-    keep_audio = name.startswith(("h3-video-", "h3-video-pih3-"))
+    keep_audio = name.startswith(("h3-video-", "h3-video-pih3-", "ltx-2.5-"))
     return encode_mp4(settings.OUTPUT_DIR / name, log=log, keep_audio=keep_audio)
 
 
