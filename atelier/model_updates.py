@@ -64,10 +64,13 @@ def _roots():
                 repo = owner + "/" + name
                 if repo not in RETIRED_REPOS:
                     entries.append((path, repo, "main"))
+    from .engine import tools
     for name, repo in (("depth", "depth-anything/DA3-SMALL"),
-        ("bg", "ZhengPeng7/BiRefNet"), ("sam", "facebook/sam-vit-base"),
+        ("sam", "facebook/sam-vit-base"),
         ("describe", "Qwen/Qwen2.5-VL-3B-Instruct")):
         entries.append((base / name / "model", repo, "main"))
+    for spec in tools.BG_VARIANTS.values():
+        entries.append((base / "bg" / spec["subdir"], spec["repo"], spec["revision"]))
     entries += [(base / "sam2/model", addons.SAM2_REPO, addons.SAM2_REVISION)]
     from . import h3_image_fidelity, h3_image_pdmd, kromoss, moss_dmd, krea_distill, krea_realism_v2, taesd
     return entries + [(adapter.path().parent, adapter.REPO, adapter.REVISION)

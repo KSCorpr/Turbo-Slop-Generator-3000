@@ -48,12 +48,16 @@ def packages(prefs=None):
         for m in registry.load_base_models(prefs or settings.load_prefs())
     ]
     toolkit = [
-        ("depth", "Depth Anything 3 · Small", "Depth and normals (DA3-SMALL, ~137 MB); one shared installation for all depth tools."),
-        ("bg", "BiRefNet · foreground cutout", "High-precision background removal (~444 MB, MIT license). Self-contained HF model code."),
-        ("describe", "Image description · Qwen2.5-VL 3B", "Vision-language model for Image → prompt (~7.5 GB)."),
-        ("sam", "SAM 1 base · legacy", "Legacy click segmentation and masks (~375 MB). SAM 2.1 is also available."),
-        ("upscalers", "ESRGAN upscalers · GGUF", "Shared ESRGAN weights for the image engine; no extra image-generation model."),
-        ("modern", "Modern upscalers · Spandrel", "Shared modern upscale weights and their runtime (SwinIR / RealPLKSR / DAT)."),
+        ("depth", "Depth Anything 3 · Small", "Depth and normals (DA3-SMALL, ~137 MB); one shared installation for all depth tools.", ()),
+        ("bg", "BiRefNet HR Matting · 8K foreground cutout",
+         "High-resolution background removal & alpha matting (~444 MB, MIT license). "
+         "Recommended: BiRefNet HR Matting (2048 px) or Dynamic Matting (aspect-preserving up to 3072 px) "
+         "with full-res 8K Guided Filter edge snapping and color decontamination.",
+         tuple((spec["label"], key) for key, spec in tools.BG_VARIANTS.items())),
+        ("describe", "Image description · Qwen2.5-VL 3B", "Vision-language model for Image → prompt (~7.5 GB).", ()),
+        ("sam", "SAM 1 base · legacy", "Legacy click segmentation and masks (~375 MB). SAM 2.1 is also available.", ()),
+        ("upscalers", "ESRGAN upscalers · GGUF", "Shared ESRGAN weights for the image engine; no extra image-generation model.", ()),
+        ("modern", "Modern upscalers · Spandrel", "Shared modern upscale weights and their runtime (SwinIR / RealPLKSR / DAT).", ()),
     ]
     tiny = [Package("taesd:"+s.key, "TAESD / "+s.name, "Image generation",
                     f"Optional tiny autoencoder ({s.size / 1e6:.2f} MB). One shared file per VAE architecture. "
@@ -78,7 +82,7 @@ def packages(prefs=None):
                                    "(LCM, 6 steps) in Images → MiniMax H3 Image."),
                            Package("h3-image:pdmd-2step", "MiniMax H3 Image · pDMD 2-step LoRA", "Image generation",
                                    "Optional 1.96 GB 2-step distillation LoRA by akhaliq (Apache-2.0, compatible with W4A8 and "
-                                   "INT8 ConvRot). Select pDMD fast (Euler, 2 steps) in Images → MiniMax H3 Image.")] + [Package("tool:"+key,name,"Toolkit",note) for key,name,note in toolkit] + [
+                                   "INT8 ConvRot). Select pDMD fast (Euler, 2 steps) in Images → MiniMax H3 Image.")] + [Package("tool:"+key,name,"Toolkit",note,variants) for key,name,note,variants in toolkit] + [
         Package("addon:sam2","SAM 2.1 small","Toolkit","Click-to-cutout segmentation (~184 MB checkpoint)."),
         Package("addon:kandinsky-sr", "Kandinsky ImageSR 2.0 · 1-step upscaler", "Toolkit",
                 "Prompt-free one-step diffusion upscaler & ×1 enhancer by Kandinsky Lab (MIT + Apache-2.0 FLUX.1 VAE). "
@@ -168,6 +172,8 @@ def ready(key, variant=None):
         return taesd.ready(taesd.SPECS[key[6:]])
     if key.startswith("tool:"):
         name=key[5:]
+        if name == "bg":
+            return tools.bg_is_installed(None if raw_variant is None else variant)
         if name in {"modern","upscalers"}:
             entries = registry.modern_upscaler_files() if name == "modern" else registry.upscaler_config().get("files",[])
             return bool(entries) and all((registry.upscalers_dir() / (e['file'] if isinstance(e,dict) else e)).is_file() for e in entries)
@@ -272,6 +278,8 @@ def install(key, variant=None, log=print):
                     JOB.check();log(message)
             else:
                 command=["setup_tools.py",name]
+                if name == "bg" and variant:
+                    command += ["--variant", variant]
         elif key.startswith("addon:"):
             name=key[6:]
             if name == "comfyui-backend":

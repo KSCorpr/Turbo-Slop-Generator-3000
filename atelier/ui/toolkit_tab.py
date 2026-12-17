@@ -265,42 +265,158 @@ def build_toolkit_tab(tab_id="toolkit", pending_toolkit=None, tabs=None,
             # ---------- Suppression d'arrière-plan ----------
             with gr.Tab("✂️ Background removal", id="bg"):
                 gr.Markdown(
-                    "*BiRefNet* — high-precision foreground cutout returning a "
-                    "**transparent PNG** (MIT license).")
-                _installer_block(
-                    "BiRefNet",
-                    "Uses PyTorch + transformers + timm (~444 MB model). No command "
-                    "to type.",
-                    tools.install_bg_stream, tools.bg_is_installed())
+                    "**BiRefNet HR Matting & 8K Cutout** — native **2048–3072 px** "
+                    "alpha matting + **full-resolution Guided Filter edge snapping** + "
+                    "**color decontamination** (removes halos on hair/edges) for up to "
+                    "**8192 px** images (MIT license).")
+
+                bg_variant_choices = [(spec["label"], key) for key, spec in tools.BG_VARIANTS.items()]
+                bg_default_var = tools.bg_preferred_variant()
+                bg_installed = tools.bg_is_installed(bg_default_var)
+
+                def _bg_status_md(variant_key: str) -> str:
+                    spec = tools.BG_VARIANTS.get(variant_key) or tools.BG_VARIANTS[tools.BG_DEFAULT_VARIANT]
+                    if tools.bg_is_installed(variant_key):
+                        return f"✅ **{spec['label']}** is installed and ready (~444 MB, MIT)."
+                    return (
+                        f"⚠️ **{spec['label']}** is not installed yet (~444 MB, MIT). "
+                        "Click **Install selected model** below."
+                    )
+
+                b_repair = gr.Button(
+                    "⚙️ Reinstall / switch cutout model",
+                    size="sm",
+                    variant="secondary",
+                    visible=bg_installed,
+                    elem_id="bg-repair",
+                )
+                with gr.Accordion(
+                    "⚙️ Install BiRefNet HR Matting (1 click)",
+                    open=not bg_installed,
+                    visible=not bg_installed,
+                ) as b_install_box:
+                    b_install_status = gr.Markdown(_bg_status_md(bg_default_var), elem_id="bg-install-status")
+                    b_install_log = gr.Textbox(
+                        label="Install log",
+                        lines=8,
+                        autoscroll=True,
+                        elem_classes="log-box",
+                    )
+                    b_install_btn = gr.Button(
+                        "⬇️ Install / repair selected model",
+                        elem_id="bg-install",
+                    )
+
+                b_repair.click(
+                    lambda: (gr.update(visible=True, open=True), gr.update(visible=False)),
+                    outputs=[b_install_box, b_repair],
+                    queue=False,
+                )
+
+                b_variant = gr.Dropdown(
+                    bg_variant_choices,
+                    value=bg_default_var,
+                    label="Cutout model",
+                    elem_id="bg-variant",
+                )
 
                 with gr.Row():
                     with gr.Column(scale=3):
-                        b_image = gr.Image(label="Source image", type="pil",
+                        b_image = gr.Image(label="Source image (up to 8192 px)", type="filepath",
                                            buttons=widgets.IMAGE_VIEW_ONLY)
-                        b_run = gr.Button("✂️ Cut out", variant="primary",
+                        with gr.Row():
+                            b_resolution = gr.Dropdown(
+                                list(tools.BG_RESOLUTIONS),
+                                value="2560",
+                                label="Neural inference resolution",
+                                info="2560–3072 px gives maximum detail on 8192 px images (auto OOM fallback on 11–12 GB).",
+                                elem_id="bg-resolution",
+                            )
+                        with gr.Row():
+                            b_edge_refine = gr.Checkbox(
+                                value=True,
+                                label="8K Edge Refine (Guided Filter)",
+                                info="Snaps the matte onto exact full-res RGB edges without pinholes.",
+                                elem_id="bg-edge-refine",
+                            )
+                            b_decontaminate = gr.Checkbox(
+                                value=True,
+                                label="Color Decontamination",
+                                info="Strips background color halos from semi-transparent hair & edges.",
+                                elem_id="bg-decontaminate",
+                            )
+                        b_run = gr.Button("✂️ Cut out (8K HQ)", variant="primary",
                                           size="lg")
                     with gr.Column(scale=4):
                         b_result = gr.Image(label="Cutout subject (transparent PNG)",
-                                            height=520, format="png",
+                                            height=480, format="png",
                                             buttons=widgets.IMAGE_BUTTONS,
                                             image_mode="RGBA")
+                        b_files = gr.File(
+                            label="Download lossless PNG & 8-bit Alpha Mask",
+                            interactive=False,
+                            elem_id="bg-download-files",
+                        )
                         b_log = gr.Textbox(label="Log", lines=8,
                                            autoscroll=True, elem_classes="log-box")
 
-                def do_bg(img, progress=gr.Progress()):
+                def _on_bg_variant_change(variant_key: str):
+                    ready = tools.bg_is_installed(variant_key)
+                    return (
+                        _bg_status_md(variant_key),
+                        gr.update(visible=not ready, open=not ready),
+                        gr.update(visible=ready),
+                    )
+
+                b_variant.change(
+                    _on_bg_variant_change,
+                    inputs=[b_variant],
+                    outputs=[b_install_status, b_install_box, b_repair],
+                    queue=False,
+                )
+
+                def install_bg_variant(variant_key):
+                    last = ""
+                    for msg in tools.install_bg_stream(variant_key):
+                        last = msg
+                        yield msg, _bg_status_md(variant_key)
+                    yield last, _bg_status_md(variant_key)
+
+                b_install_btn.click(
+                    install_bg_variant,
+                    inputs=[b_variant],
+                    outputs=[b_install_log, b_install_status],
+                    **widgets.GPU_QUEUE,
+                )
+
+                def do_bg(img, variant_key, resolution, edge_refine, decontaminate, progress=gr.Progress()):
                     if img is None:
                         raise gr.Error(t("Provide an image."))
                     logs: list[str] = []
-                    progress(0.1, desc="Cutting out…")
+                    progress(0.1, desc="Cutting out (HR Matting)…")
                     try:
-                        out = tools.bg_remove(img, log=logs.append)
+                        cutout, mask = tools.bg_remove_with_mask(
+                            img,
+                            log=logs.append,
+                            variant=variant_key,
+                            resolution=resolution,
+                            edge_refine=bool(edge_refine),
+                            decontaminate=bool(decontaminate),
+                            save_mask=True,
+                        )
                     except Exception as exc:  # noqa: BLE001
                         logs.append(f"\n[ERROR] {exc}")
-                        return None, "\n".join(logs)
+                        return None, None, "\n".join(logs)
                     progress(1.0, desc="Done")
-                    return str(out), "\n".join(logs)
+                    downloads = [str(cutout)] + ([str(mask)] if mask else [])
+                    return str(cutout), downloads, "\n".join(logs)
 
-                b_run.click(do_bg, inputs=[b_image], outputs=[b_result, b_log], **widgets.GPU_QUEUE)
+                b_run.click(
+                    do_bg,
+                    inputs=[b_image, b_variant, b_resolution, b_edge_refine, b_decontaminate],
+                    outputs=[b_result, b_files, b_log],
+                    **widgets.GPU_QUEUE,
+                )
 
             # ---------- Segment Anything (clic) ----------
             with gr.Tab("🪄 Cut out (SAM)", id="sam"):

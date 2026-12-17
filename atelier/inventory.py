@@ -220,8 +220,8 @@ def items(prefs: dict | None = None) -> list[Item]:
     out += [
         Item("tool_depth", "Toolkit — Depth Anything 3 (DA3-SMALL)", "Toolkit add-ons",
              [tools.TOOLS_DIR / "depth"], note="Reinstallable in one click."),
-        Item("tool_bg", "Toolkit — Background removal (BiRefNet)", "Toolkit add-ons",
-             [tools.BG_MODEL_DIR], note="Reinstallable in one click (MIT)."),
+        Item("tool_bg", "Toolkit — Background removal (BiRefNet HR / Matting)", "Toolkit add-ons",
+             [tools.TOOLS_DIR / "bg"], note="Reinstallable in one click (MIT)."),
         Item("tool_sam", "Toolkit — SAM cut-out", "Toolkit add-ons",
              [tools.SAM_MODEL_DIR], note="Reinstallable in one click."),
         Item("tool_describe", "Toolkit — Image → prompt (~7.5 GB)",

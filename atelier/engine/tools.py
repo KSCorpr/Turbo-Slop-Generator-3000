@@ -8,6 +8,7 @@ from __future__ import annotations
 from ..processes import close_worker
 
 import json
+import shutil
 import subprocess
 import sys
 import threading
@@ -24,6 +25,41 @@ DEPTH_MODEL_DIR = TOOLS_DIR / "depth" / "model"
 BG_MODEL_DIR = TOOLS_DIR / "bg" / "model"
 SAM_MODEL_DIR = TOOLS_DIR / "sam" / "model"
 DESCRIBE_MODEL_DIR = TOOLS_DIR / "describe" / "model"
+
+BG_DEFAULT_VARIANT = "hr-matting"
+BG_VARIANTS: dict[str, dict[str, str]] = {
+    "hr-matting": {
+        "repo": "ZhengPeng7/BiRefNet_HR-matting",
+        "revision": "5d6b6f8adcb5b417c871b1d84ceaae9871355b7f",
+        "subdir": "model_hr_matting",
+        "label": "BiRefNet HR Matting · 2048 px (best for 8K · soft hair & edges)",
+    },
+    "dynamic-matting": {
+        "repo": "ZhengPeng7/BiRefNet_dynamic-matting",
+        "revision": "074df545be87034e74a96bf71566ecbbc4c15f0a",
+        "subdir": "model_dynamic_matting",
+        "label": "BiRefNet Dynamic Matting · aspect-preserving up to 3072 px",
+    },
+    "hr-general": {
+        "repo": "ZhengPeng7/BiRefNet_HR",
+        "revision": "a7a562f6fd16021180f2f4348f4de003a2d3d1e1",
+        "subdir": "model_hr_general",
+        "label": "BiRefNet HR General · 2048 px (crisp hard edges / products)",
+    },
+    "standard": {
+        "repo": "ZhengPeng7/BiRefNet",
+        "revision": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",
+        "subdir": "model",
+        "label": "BiRefNet Standard · 1024 px (legacy fast)",
+    },
+}
+BG_RESOLUTIONS: tuple[tuple[str, str], ...] = (
+    ("Auto (2048 px HR · up to 2560 px dynamic)", "auto"),
+    ("2048 px (native HR · fast)", "2048"),
+    ("2560 px (ultra-HR · recommended for 8192 px)", "2560"),
+    ("3072 px (max-HR · 8K detail · auto OOM fallback)", "3072"),
+    ("1024 px (fast draft)", "1024"),
+)
 
 _IMG_EXT = (".png", ".jpg", ".jpeg", ".webp")
 
@@ -66,8 +102,24 @@ def depth_is_installed() -> bool:
     )
 
 
-def bg_is_installed() -> bool:
-    return _model_present(BG_MODEL_DIR)
+def bg_model_dir(variant: str = BG_DEFAULT_VARIANT) -> Path:
+    spec = BG_VARIANTS.get(variant) or BG_VARIANTS[BG_DEFAULT_VARIANT]
+    if spec["subdir"] == "model":
+        return BG_MODEL_DIR
+    return BG_MODEL_DIR.parent / spec["subdir"]
+
+
+def bg_is_installed(variant: str | None = None) -> bool:
+    if variant is not None:
+        return _model_present(bg_model_dir(variant))
+    return any(_model_present(bg_model_dir(key)) for key in BG_VARIANTS)
+
+
+def bg_preferred_variant() -> str:
+    for key in BG_VARIANTS:
+        if bg_is_installed(key):
+            return key
+    return BG_DEFAULT_VARIANT
 
 
 def sam_is_installed(backend="sam") -> bool:
@@ -83,10 +135,10 @@ def describe_is_installed() -> bool:
     return _model_present(DESCRIBE_MODEL_DIR)
 
 
-def _install_stream(tool: str):
+def _install_stream(tool: str, *extra_args: str):
     """Installe un outil (depth|bg) en streamant le journal (pour l'UI)."""
     setup = settings.ROOT / "scripts" / "setup_tools.py"
-    cmd = [sys.executable, str(setup), tool]
+    cmd = [sys.executable, str(setup), tool, *extra_args]
     buf: list[str] = [f"$ {' '.join(cmd)}", ""]
     yield "\n".join(buf)
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -108,8 +160,8 @@ def install_depth_stream():
     yield from _install_stream("depth")
 
 
-def install_bg_stream():
-    yield from _install_stream("bg")
+def install_bg_stream(variant: str = BG_DEFAULT_VARIANT):
+    yield from _install_stream("bg", "--variant", variant)
 
 
 def install_sam_stream():
@@ -240,20 +292,85 @@ def modern_upscale(image, model_name: str,
     return final
 
 
-def bg_remove(image, log: Callable[[str], None] | None = None) -> Path:
-    if not bg_is_installed():
-        raise ToolError("The background removal tool is not installed "
-                        "(“Install” button in the Toolkit).")
+def bg_remove_with_mask(
+    image,
+    log: Callable[[str], None] | None = None,
+    *,
+    variant: str = "auto",
+    resolution: str = "auto",
+    edge_refine: bool = True,
+    decontaminate: bool = True,
+    save_mask: bool = True,
+) -> tuple[Path, Path | None]:
+    """Run BiRefNet HR / Dynamic / Standard cutout and return (rgba_path, optional_mask_path)."""
+    chosen = bg_preferred_variant() if variant == "auto" else variant
+    if chosen not in BG_VARIANTS:
+        raise ToolError(f"Unknown background removal model: {chosen}")
+    model_dir = bg_model_dir(chosen)
+    if not _model_present(model_dir):
+        if variant == "auto" and bg_is_installed():
+            chosen = bg_preferred_variant()
+            model_dir = bg_model_dir(chosen)
+        else:
+            label = BG_VARIANTS[chosen]["label"]
+            raise ToolError(f"{label} is not installed (“Install” button in the Toolkit).")
     src = _to_src(image, "nobg")
     stamp = time.strftime("%Y%m%d-%H%M%S")
     out_dir = settings.TMP_DIR / f"nobg_out_{stamp}"
     out_dir.mkdir(parents=True, exist_ok=True)
     runner = settings.ROOT / "scripts" / "tools" / "run_rembg.py"
-    cmd = [sys.executable, str(runner), "--model-dir", str(BG_MODEL_DIR),
-           "--input", str(src), "--output-dir", str(out_dir)]
+    cmd = [
+        sys.executable, str(runner),
+        "--model-dir", str(model_dir),
+        "--input", str(src),
+        "--output-dir", str(out_dir),
+        "--variant", chosen,
+        "--resolution", str(resolution),
+        "--edge-refine" if edge_refine else "--no-edge-refine",
+        "--decontaminate" if decontaminate else "--no-decontaminate",
+    ]
+    if save_mask:
+        cmd.append("--save-mask")
     _run_tool(cmd, log, "Background removal failed (see the log).",
               gpu_index=_gen_gpu_index())
-    return _collect(out_dir, "nobg", stamp)
+
+    # Move the lossless PNG directly instead of decoding + re-encoding 8K images in PIL.
+    cutouts = sorted(out_dir.glob("*_nobg.png")) or sorted(
+        p for p in out_dir.rglob("*") if p.suffix.lower() in _IMG_EXT and not p.stem.endswith("_mask")
+    )
+    if not cutouts:
+        raise ToolError("No image produced (see the log).")
+    settings.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    final = settings.OUTPUT_DIR / f"nobg-{stamp}.png"
+    shutil.move(str(cutouts[0]), str(final))
+
+    mask_final: Path | None = None
+    masks = sorted(out_dir.glob("*_mask.png"))
+    if masks:
+        mask_final = settings.OUTPUT_DIR / f"nobg-{stamp}_mask.png"
+        shutil.move(str(masks[0]), str(mask_final))
+    return final, mask_final
+
+
+def bg_remove(
+    image,
+    log: Callable[[str], None] | None = None,
+    *,
+    variant: str = "auto",
+    resolution: str = "auto",
+    edge_refine: bool = True,
+    decontaminate: bool = True,
+) -> Path:
+    cutout, _ = bg_remove_with_mask(
+        image,
+        log=log,
+        variant=variant,
+        resolution=resolution,
+        edge_refine=edge_refine,
+        decontaminate=decontaminate,
+        save_mask=False,
+    )
+    return cutout
 
 
 def sam_segment(image, x: int, y: int,

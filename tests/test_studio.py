@@ -296,7 +296,7 @@ class StudioWiringTests(unittest.TestCase):
                  "run_unlimited_svg_stream", "install_unlimited_svg",
                  "run_saul_bass_poster",
                  "install_comfyui", "start_comfyui",
-                 "do_generate3d", "do_depth", "do_bg",
+                 "do_generate3d", "do_depth", "do_bg", "install_bg_variant",
                  "do_describe", "_do_bench", "_on_click", "run_seed",
                  "install_seed",
                  "install_sam2", "handler", "deleter", "install_catalog_package", "consolidate_catalog_weights"}

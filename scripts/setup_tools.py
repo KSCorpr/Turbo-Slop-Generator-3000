@@ -44,6 +44,33 @@ DEPTH_SOURCE_COMMIT = "3d835ec1a5802d64a8b8b15f817a1ab54809bfe4"
 # BiRefNet (~444 Mo) : détourage haute précision sous licence MIT.
 BG_REPO = "ZhengPeng7/BiRefNet"
 BG_REVISION = "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4"
+BG_DEFAULT_VARIANT = "hr-matting"
+BG_VARIANTS: dict[str, dict[str, str]] = {
+    "hr-matting": {
+        "repo": "ZhengPeng7/BiRefNet_HR-matting",
+        "revision": "5d6b6f8adcb5b417c871b1d84ceaae9871355b7f",
+        "subdir": "model_hr_matting",
+        "label": "BiRefNet HR Matting · 2048 px (best for 8K · soft hair & edges)",
+    },
+    "dynamic-matting": {
+        "repo": "ZhengPeng7/BiRefNet_dynamic-matting",
+        "revision": "074df545be87034e74a96bf71566ecbbc4c15f0a",
+        "subdir": "model_dynamic_matting",
+        "label": "BiRefNet Dynamic Matting · aspect-preserving up to 3072 px",
+    },
+    "hr-general": {
+        "repo": "ZhengPeng7/BiRefNet_HR",
+        "revision": "a7a562f6fd16021180f2f4348f4de003a2d3d1e1",
+        "subdir": "model_hr_general",
+        "label": "BiRefNet HR General · 2048 px (crisp hard edges / products)",
+    },
+    "standard": {
+        "repo": BG_REPO,
+        "revision": BG_REVISION,
+        "subdir": "model",
+        "label": "BiRefNet Standard · 1024 px (legacy fast)",
+    },
+}
 # Segment Anything (base, ~375 Mo) via transformers, depuis HF.
 SAM_REPO = "facebook/sam-vit-base"
 DESCRIBE_REPO = "Qwen/Qwen2.5-VL-3B-Instruct"
@@ -121,19 +148,24 @@ def install_depth():
     print("\n[OK] Depth Anything 3 (DA3-SMALL) installed.")
 
 
-def install_bg():
-    model_dir = settings.ROOT / "tools_repo" / "bg" / "model"
+def install_bg(variant: str = BG_DEFAULT_VARIANT):
+    spec = BG_VARIANTS.get(variant)
+    if spec is None:
+        raise ValueError(f"Unknown BiRefNet variant: {variant} (expected: {', '.join(BG_VARIANTS)})")
+    model_dir = settings.ROOT / "tools_repo" / "bg" / spec["subdir"]
     ensure_torch_cuda()
     print("Installing BiRefNet dependencies (transformers, timm, kornia)…")
     with tempfile.TemporaryDirectory(prefix="birefnet setup ") as tmp:
         constraints = _shared_constraints(Path(tmp))
         sh([sys.executable, "-m", "pip", "install", "-c", str(constraints),
             TRANSFORMERS_PIN, NUMPY_PIN, "timm", "kornia", "einops", "scipy", "scikit-image", "pillow"])
-    print(f"\nDownloading the background-removal model ({BG_REPO})…")
+    repo = spec["repo"]
+    revision = spec["revision"]
+    print(f"\nDownloading the background-removal model ({repo})…")
     from atelier.transfers import model_snapshot_download
-    model_snapshot_download(repo_id=BG_REPO, local_dir=str(model_dir))
+    model_snapshot_download(repo_id=repo, revision=revision, local_dir=str(model_dir))
     pin_numpy()
-    print("\n[OK] BiRefNet installed. Available in the Toolkit tab.")
+    print(f"\n[OK] {spec['label']} installed. Available in the Toolkit tab.")
 
 
 def install_sam():
@@ -211,12 +243,14 @@ def ensure_spandrel():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("tool", choices=["depth", "bg", "sam", "describe", "spandrel"])
+    ap.add_argument("--variant", default=BG_DEFAULT_VARIANT, choices=list(BG_VARIANTS),
+                    help="BiRefNet checkpoint variant (used with 'bg').")
     args = ap.parse_args()
     settings.configure_hf_env()
     if args.tool == "depth":
         install_depth()
     elif args.tool == "bg":
-        install_bg()
+        install_bg(args.variant)
     elif args.tool == "sam":
         install_sam()
     elif args.tool == "describe":
