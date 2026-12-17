@@ -257,13 +257,14 @@ def build_kandinsky_sr_tab() -> None:
                 yield state, text, _install_status_text()
 
         def _live_status(state: str, text: str) -> str:
-            if state != "Working…" or not text:
+            if state != "Working…":
                 return state
-            for line in reversed(text.splitlines()):
-                stripped = line.strip()
-                if "Tile " in stripped and "/" in stripped:
-                    return f"⏳ **{stripped}**"
-            return state
+            if text:
+                for line in reversed(text.splitlines()):
+                    stripped = line.strip()
+                    if "Tile " in stripped and "/" in stripped:
+                        return f"⏳ **{stripped}**"
+            return "⏳ **Loading model…**"
 
         def run_upscale(src, fld, sc, creat, ov, dt, mem, eng):
             bundle: dict[str, object] = {}

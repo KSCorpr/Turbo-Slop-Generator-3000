@@ -136,13 +136,19 @@ def make_sdcpp_progress_logger(log, *, total_images: int = 1, clock=time.monoton
                 log(f"{prefix}Tile {idx}/{total} ({pct}%)…")
             return
 
-        # Drop noisy per-tile compute buffer allocations and 1/1 progress bars.
-        if any(tok in cleaned for tok in _NOISE_SUBSTRS) or _STEP_BAR_RE.search(cleaned):
+        # Drop remaining verbose [V] debug lines, 1/1 progress bars, and per-tile timings.
+        if (
+            cleaned.startswith("[V] ")
+            or cleaned.startswith("[D] ")
+            or any(tok in cleaned for tok in _NOISE_SUBSTRS)
+            or _STEP_BAR_RE.search(cleaned)
+        ):
             return
         if cleaned.startswith("[I] ") and (
             "vae_encode completed" in cleaned
             or "sample completed" in cleaned
             or "vae_decode completed" in cleaned
+            or "fold upscale_tile:" in cleaned
         ):
             return
         log(cleaned)

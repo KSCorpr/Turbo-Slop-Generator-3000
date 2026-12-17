@@ -554,6 +554,8 @@ class KandinskySRTests(unittest.TestCase):
         ticks = iter([10.0, 13.5, 17.0])
         logger = kandinsky_sr.make_sdcpp_progress_logger(lines.append, total_images=1, clock=lambda: next(ticks))
         for raw in (
+            "[V] weight residency prepared params backend buffers --- residency.cpp:397",
+            "[I] fold upscale_tile: 77 items --- executor.cpp:177",
             "[V] fold upscale_tile: item 1/77 --- executor.cpp:179",
             "[V] vae compute buffer size: 1548.00 MB(VRAM) on CUDA0 --- execution_engine.cpp:853",
             "[V] free compute buffer: 1548.00 MB(VRAM) on CUDA0 --- compute_workspace.cpp:390",
