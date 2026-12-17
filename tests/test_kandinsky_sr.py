@@ -452,7 +452,9 @@ class KandinskySRTests(unittest.TestCase):
         from atelier import hardware
         from atelier.engine import sdcpp
 
-        self.assertIn("128 × 96 → **128 × 96 px** (×1 enhance)", kandinsky_sr_tab.size_info(self.source, 1))
+        x1_info = kandinsky_sr_tab.size_info(self.source, 1)
+        self.assertIn("128 × 96 → **128 × 96 px** (×1 enhance", x1_info)
+        self.assertIn("**1 tile**", x1_info)
         self.assertIn("0.05", kandinsky_sr_tab.creativity_info(1, 4))
 
         # Download GGUF Q8_0 + FLUX VAE, and verify exact byte checks + VAE reuse.
@@ -538,6 +540,37 @@ class KandinskySRTests(unittest.TestCase):
         # Legacy Diffusers rejects x1 with a clear message recommending native GGUF Q8_0.
         with self.assertRaisesRegex(ValueError, "GGUF Q8_0"):
             kandinsky_sr.resolve_backend("diffusers", 1, sd_cli)
+
+    def test_tile_estimation_and_sdcpp_progress_log_filtering(self):
+        # 2048x1344 at x4 (overlap 0.25 -> side 256, stride 192) -> 11x7 = 77 tiles.
+        self.assertEqual(kandinsky_sr.estimate_tiles((2048, 1344), 4, 0.25), (11, 7, 77))
+        self.assertEqual(kandinsky_sr.estimate_tiles((1024, 1024), 2, 0.25), (3, 3, 9))
+        self.assertEqual(kandinsky_sr.estimate_tiles((1024, 1024), 1, 0.25), (1, 1, 1))
+
+        info = kandinsky_sr_tab.size_info(self.source, 4)
+        self.assertIn("1 tile", info)
+
+        lines: list[str] = []
+        ticks = iter([10.0, 13.5, 17.0])
+        logger = kandinsky_sr.make_sdcpp_progress_logger(lines.append, total_images=1, clock=lambda: next(ticks))
+        for raw in (
+            "[V] fold upscale_tile: item 1/77 --- executor.cpp:179",
+            "[V] vae compute buffer size: 1548.00 MB(VRAM) on CUDA0 --- execution_engine.cpp:853",
+            "[V] free compute buffer: 1548.00 MB(VRAM) on CUDA0 --- compute_workspace.cpp:390",
+            "[I] vae_encode completed in 605.20 ms --- executor.cpp:22",
+            "[I] sampling started: method=euler, steps=1 --- sampling.cpp:59",
+            "  |==================================================| 1/1 -   1.60s/it\x1b[K",
+            "[I] sample completed in 1.60 s --- executor.cpp:22",
+            "[I] vae_decode completed in 1.24 s --- executor.cpp:22",
+            "[V] fold upscale_tile: item 2/77 --- executor.cpp:179",
+            "[E] some real error --- main.cpp:10",
+        ):
+            logger(raw)
+
+        self.assertEqual(len(lines), 3)
+        self.assertIn("Tile 1/77 (0%)", lines[0])
+        self.assertIn("Tile 2/77 (1%) · 3.5s/tile · ETA ~4m 26s", lines[1])
+        self.assertEqual(lines[2], "[E] some real error --- main.cpp:10")
 
 
 if __name__ == "__main__":

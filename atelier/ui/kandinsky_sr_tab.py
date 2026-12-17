@@ -24,7 +24,7 @@ def _install_status_text() -> str:
     )
 
 
-def size_info(source, scale, folder=None) -> str:
+def size_info(source, scale, folder=None, overlap=0.25) -> str:
     try:
         paths = kandinsky_sr.collect_batch_sources(source, folder=folder)
     except ValueError as exc:
@@ -32,38 +32,46 @@ def size_info(source, scale, folder=None) -> str:
     if not paths:
         return "Import one or more images (or enter a folder path) to see the output dimensions."
     factor = int(scale)
+    ov = float(overlap if overlap is not None else 0.25)
     tag = "×1 enhance" if factor == 1 else f"×{factor}"
     if len(paths) == 1:
         try:
             width, height = kandinsky_sr.image_dimensions(paths[0])
             target = kandinsky_sr.target_size((width, height), factor)
-            return f"{width} × {height} → **{target[0]} × {target[1]} px** ({tag})."
+            cols, rows, tiles = kandinsky_sr.estimate_tiles((width, height), factor, ov)
+            tile_word = "tile" if tiles == 1 else "tiles"
+            return (
+                f"{width} × {height} → **{target[0]} × {target[1]} px** "
+                f"({tag} · **{tiles} {tile_word}** [{cols}×{rows}] of 1024 px)."
+            )
         except (OSError, ValueError, Image.DecompressionBombError) as exc:
             return str(exc)
 
-    pairs: list[tuple[tuple[int, int], tuple[int, int]]] = []
+    pairs: list[tuple[tuple[int, int], tuple[int, int], int]] = []
     for path in paths:
         try:
             dims = kandinsky_sr.image_dimensions(path)
             target = kandinsky_sr.target_size(dims, factor)
-            pairs.append((dims, target))
+            _, _, tiles = kandinsky_sr.estimate_tiles(dims, factor, ov)
+            pairs.append((dims, target, tiles))
         except (OSError, ValueError, Image.DecompressionBombError) as exc:
             return f"{path.name}: {exc}"
 
-    unique_dims = {dims for dims, _ in pairs}
+    total_tiles = sum(t for _, _, t in pairs)
+    unique_dims = {dims for dims, _, _ in pairs}
     if len(unique_dims) == 1:
-        (w, h), (tw, th) = pairs[0]
+        (w, h), (tw, th), _ = pairs[0]
         return (
-            f"**{len(paths)} images queued** (all {w} × {h} → **{tw} × {th} px**, {tag}) "
-            "— model loads once."
+            f"**{len(paths)} images queued** (all {w} × {h} → **{tw} × {th} px**, {tag} · "
+            f"**{total_tiles} tiles** total) — model loads once."
         )
     sample = ", ".join(
-        f"{w}×{h}→{tw}×{th}" for (w, h), (tw, th) in pairs[:3]
+        f"{w}×{h}→{tw}×{th}" for (w, h), (tw, th), _ in pairs[:3]
     )
     suffix = ", …" if len(pairs) > 3 else ""
     return (
-        f"**{len(paths)} images queued** at {tag} ({sample}{suffix}) "
-        "— model loads once."
+        f"**{len(paths)} images queued** at {tag} ({sample}{suffix} · "
+        f"**{total_tiles} tiles** total) — model loads once."
     )
 
 
@@ -235,9 +243,10 @@ def build_kandinsky_sr_tab() -> None:
 
         source.change(batch_source_preview, inputs=[source, folder], outputs=[preview, source_info], queue=False)
         folder.change(batch_source_preview, inputs=[source, folder], outputs=[preview, source_info], queue=False)
-        source.change(size_info, inputs=[source, scale, folder], outputs=dimensions, queue=False)
-        folder.change(size_info, inputs=[source, scale, folder], outputs=dimensions, queue=False)
-        scale.change(size_info, inputs=[source, scale, folder], outputs=dimensions, queue=False)
+        source.change(size_info, inputs=[source, scale, folder, overlap], outputs=dimensions, queue=False)
+        folder.change(size_info, inputs=[source, scale, folder, overlap], outputs=dimensions, queue=False)
+        scale.change(size_info, inputs=[source, scale, folder, overlap], outputs=dimensions, queue=False)
+        overlap.change(size_info, inputs=[source, scale, folder, overlap], outputs=dimensions, queue=False)
         scale.change(creativity_info, inputs=[scale, creativity], outputs=creativity_note, queue=False)
         creativity.change(creativity_info, inputs=[scale, creativity], outputs=creativity_note, queue=False)
 
@@ -246,6 +255,15 @@ def build_kandinsky_sr_tab() -> None:
                 lambda report: model_catalog.install("addon:kandinsky-sr", variant="gguf", log=report)
             ):
                 yield state, text, _install_status_text()
+
+        def _live_status(state: str, text: str) -> str:
+            if state != "Working…" or not text:
+                return state
+            for line in reversed(text.splitlines()):
+                stripped = line.strip()
+                if "Tile " in stripped and "/" in stripped:
+                    return f"⏳ **{stripped}**"
+            return state
 
         def run_upscale(src, fld, sc, creat, ov, dt, mem, eng):
             bundle: dict[str, object] = {}
@@ -283,7 +301,7 @@ def build_kandinsky_sr_tab() -> None:
                         single = str(outputs[0]) if outputs else path
                         yield state, single, gr.update(value=[], visible=False), single, text
                 else:
-                    yield state, None, gr.update(value=[], visible=False), None, text
+                    yield _live_status(state, text), None, gr.update(value=[], visible=False), None, text
 
         install.click(install_ksr, outputs=[status, log, installed], **widgets.GPU_QUEUE)
         start.click(

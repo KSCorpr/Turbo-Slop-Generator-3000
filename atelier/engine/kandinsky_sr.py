@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -22,6 +24,16 @@ MAX_OUTPUT_PIXELS = 70_000_000
 VALID_DTYPES = ("auto", "bf16", "fp16")
 VALID_MEMORY_MODES = ("auto", "strata", "strata_pure", "sequential", "model", "gpu")
 VALID_BACKENDS = ("auto", "sdcpp", "diffusers")
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_TILE_RE = re.compile(r"fold upscale_tile:\s*item\s+(\d+)/(\d+)")
+_IMG_RE = re.compile(r"map upscale_image:\s*item\s+(\d+)/(\d+)")
+_STEP_BAR_RE = re.compile(r"\|[=#>\-\s]+\|\s*\d+/\d+")
+_NOISE_SUBSTRS = (
+    "compute buffer size:",
+    "free compute buffer:",
+    "sampling started: method=euler, steps=1",
+)
 
 
 def validate_controls(scale, creativity, overlap, dtype, memory_mode, backend="auto"):
@@ -46,6 +58,96 @@ def target_size(size: tuple[int, int], scale: int) -> tuple[int, int]:
     if width * height > MAX_OUTPUT_PIXELS:
         raise ValueError("Output exceeds 70 megapixels (above 8K). Use ×2 or crop the source first.")
     return width, height
+
+
+def estimate_tiles(size: tuple[int, int], scale: int, overlap: float = 0.25) -> tuple[int, int, int]:
+    """Return (cols, rows, total_tiles) matching the 1024 px DGL tiling grid."""
+    width, height = int(size[0]), int(size[1])
+    side = 1024 // int(scale)
+    stride = max(1, int(math.floor(side * (1.0 - float(overlap)))))
+    padded_w = max(width, side)
+    padded_h = max(height, side)
+    cols = 1 + (padded_w - side + stride - 1) // stride
+    rows = 1 + (padded_h - side + stride - 1) // stride
+    return cols, rows, cols * rows
+
+
+def _format_eta(seconds: float) -> str:
+    sec = max(0, int(round(seconds)))
+    if sec < 60:
+        return f"{sec}s"
+    mins, rem = divmod(sec, 60)
+    if mins < 60:
+        return f"{mins}m {rem:02d}s"
+    hrs, mins = divmod(mins, 60)
+    return f"{hrs}h {mins:02d}m"
+
+
+def make_sdcpp_progress_logger(log, *, total_images: int = 1, clock=time.monotonic):
+    """Wrap sd-cli verbose output into clean per-tile progress lines with ETA.
+
+    Keeps all errors, warnings, and model loading lines while filtering per-tile
+    VRAM workspace allocation spam that otherwise makes multi-tile runs look stuck.
+    """
+    state: dict[str, object] = {
+        "img_idx": 1,
+        "img_total": max(1, int(total_images)),
+        "tile_idx": 0,
+        "tile_total": 0,
+        "tile_start": None,
+        "done_tiles": 0,
+        "total_tile_secs": 0.0,
+    }
+
+    def _emit(line: str) -> None:
+        if not log:
+            return
+        cleaned = _ANSI_RE.sub("", line).strip()
+        if not cleaned:
+            return
+
+        m_img = _IMG_RE.search(cleaned)
+        if m_img:
+            state["img_idx"] = int(m_img.group(1))
+            state["img_total"] = int(m_img.group(2))
+            log(f"Image {state['img_idx']}/{state['img_total']}…")
+            return
+
+        m_tile = _TILE_RE.search(cleaned)
+        if m_tile:
+            now = clock()
+            if state["tile_start"] is not None and int(state["tile_idx"]) > 0:
+                elapsed = max(0.0, now - float(state["tile_start"]))
+                state["done_tiles"] = int(state["done_tiles"]) + 1
+                state["total_tile_secs"] = float(state["total_tile_secs"]) + elapsed
+            idx = int(m_tile.group(1))
+            total = int(m_tile.group(2))
+            state["tile_idx"] = idx
+            state["tile_total"] = total
+            state["tile_start"] = now
+            pct = int(round((idx - 1) * 100 / total)) if total else 0
+            prefix = f"Image {state['img_idx']}/{state['img_total']} · " if int(state["img_total"]) > 1 else ""
+            done = int(state["done_tiles"])
+            if done > 0:
+                avg = float(state["total_tile_secs"]) / done
+                rem = max(0, total - idx + 1)
+                log(f"{prefix}Tile {idx}/{total} ({pct}%) · {avg:.1f}s/tile · ETA ~{_format_eta(avg * rem)}")
+            else:
+                log(f"{prefix}Tile {idx}/{total} ({pct}%)…")
+            return
+
+        # Drop noisy per-tile compute buffer allocations and 1/1 progress bars.
+        if any(tok in cleaned for tok in _NOISE_SUBSTRS) or _STEP_BAR_RE.search(cleaned):
+            return
+        if cleaned.startswith("[I] ") and (
+            "vae_encode completed" in cleaned
+            or "sample completed" in cleaned
+            or "vae_decode completed" in cleaned
+        ):
+            return
+        log(cleaned)
+
+    return _emit
 
 
 def image_dimensions(path: Path) -> tuple[int, int]:
@@ -411,16 +513,22 @@ def _run_sdcpp_jobs(
         gpu_label = f"{sel_gpu.name} ({sel_gpu.vram_gb:.0f} GB)" if sel_gpu else "CPU"
         if len(specs) == 1:
             path, (w, h), (tw, th) = specs[0]
+            cols, rows, total_tiles = estimate_tiles((w, h), scale, overlap)
+            tile_word = "tile" if total_tiles == 1 else "tiles"
             log(
                 f"Kandinsky ImageSR 2.0 [native sd.cpp GGUF Q8_0 · {gpu_label}]: "
-                f"{w} × {h} → {tw} × {th} (×{scale}, creativity {creativity}/8, t={timestep:g}, attn={attn_type})."
+                f"{w} × {h} → {tw} × {th} (×{scale}, {total_tiles} {tile_word} [{cols}×{rows}], "
+                f"creativity {creativity}/8, t={timestep:g}, attn={attn_type})."
             )
         else:
+            total_tiles = sum(estimate_tiles(dims, scale, overlap)[2] for _, dims, _ in specs)
             log(
                 f"Kandinsky ImageSR 2.0 batch [native sd.cpp GGUF Q8_0 · {gpu_label}]: "
-                f"{len(specs)} images (×{scale}, creativity {creativity}/8, t={timestep:g}) — model loads once in VRAM."
+                f"{len(specs)} images · {total_tiles} tiles total (×{scale}, creativity {creativity}/8, "
+                f"t={timestep:g}) — model loads once in VRAM."
             )
 
+        progress_log = make_sdcpp_progress_logger(log, total_images=len(specs))
         cmd = sdcpp.build_dgl_cmd(
             sd_cli,
             script_path,
@@ -429,7 +537,7 @@ def _run_sdcpp_jobs(
             max_ram=max_ram,
         )
         try:
-            sdcpp.run(cmd, log=log, gpu_index=gpu_index, all_gpus=False)
+            sdcpp.run(cmd, log=progress_log, gpu_index=gpu_index, all_gpus=False)
         except sdcpp.VramError:
             retry_vram = sdcpp.retry_vram_arg(max_vram) if "--max-vram" in known else ""
             if retry_vram == max_vram and "--disable-prefetch" not in known:
@@ -444,7 +552,8 @@ def _run_sdcpp_jobs(
             )
             if "--disable-prefetch" in known:
                 retry_cmd.append("--disable-prefetch")
-            sdcpp.run(retry_cmd, log=log, gpu_index=gpu_index, all_gpus=False)
+            sdcpp.run(retry_cmd, log=make_sdcpp_progress_logger(log, total_images=len(specs)),
+                      gpu_index=gpu_index, all_gpus=False)
         JOB.check()
 
         for path, out_tmp, alpha, expected in staged:
