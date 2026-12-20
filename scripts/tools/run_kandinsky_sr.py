@@ -176,11 +176,23 @@ def _configure_memory(pipe, torch, mem_mode: str, device: str, dtype, *,
     return "gpu"
 
 
-def _probe(addon_root: Path) -> None:
+def _probe(addon_root: Path, *, flash: bool = False) -> None:
     _add_source(addon_root)
     import diffusers
     import torch
     from kandinsky_image_sr import KandinskyImageSRPipeline  # noqa: F401
+
+    extra = ""
+    if flash:
+        import gguf  # noqa: F401
+        from kandinsky_image_sr.fast import run_flash  # noqa: F401
+        from kandinsky_image_sr.quantization import load_quantized_pipeline  # noqa: F401
+        try:
+            import natten  # noqa: F401
+            natten_info = f"natten={getattr(natten, '__version__', 'ok')}"
+        except Exception:  # noqa: BLE001
+            natten_info = "natten=fallback-sdpa"
+        extra = f", flash=ok, {natten_info}"
 
     if torch.cuda.is_available():
         name = torch.cuda.get_device_name(0)
@@ -188,11 +200,11 @@ def _probe(addon_root: Path) -> None:
         major, minor = torch.cuda.get_device_capability(0)
         bf16_native = major >= 8
         print(f"Kandinsky ImageSR 2.0 probe OK: {name} (sm_{major}{minor}, {vram:.1f} GB VRAM, "
-              f"native_bf16={bf16_native}, torch={torch.__version__}, diffusers={diffusers.__version__})",
+              f"native_bf16={bf16_native}, torch={torch.__version__}, diffusers={diffusers.__version__}{extra})",
               flush=True)
     else:
         print(f"Kandinsky ImageSR 2.0 probe OK (CPU mode, torch={torch.__version__}, "
-              f"diffusers={diffusers.__version__})", flush=True)
+              f"diffusers={diffusers.__version__}{extra})", flush=True)
 
 
 def _upscale_one(pipe, orig_infer, tile_positions, input_path, output_path, args,
@@ -296,14 +308,250 @@ def _run_job(torch, ring, upscale, tile_batch_size=1):
     return 1
 
 
+def _flash_macro_positions(length: int, tile: int, overlap: int) -> list[int]:
+    """Compute tile start offsets covering [0, length] with flush end alignment."""
+    if length <= tile:
+        return [0]
+    stride = max(1, tile - overlap)
+    positions: list[int] = []
+    pos = 0
+    while True:
+        if pos + tile >= length:
+            positions.append(length - tile)
+            break
+        positions.append(pos)
+        pos += stride
+    return positions
+
+
+def _flash_blend_mask(
+    height: int,
+    width: int,
+    *,
+    fade_top: int,
+    fade_bottom: int,
+    fade_left: int,
+    fade_right: int,
+):
+    """Smooth boundary-aware cosine blend weights (1.0 on outer image borders)."""
+    import numpy as np
+
+    wy = np.ones(height, dtype=np.float32)
+    wx = np.ones(width, dtype=np.float32)
+
+    def _ramp(n: int):
+        # Smooth half-Hann ramp strictly positive to avoid 0/0 at seam edges.
+        return 0.5 - 0.5 * np.cos(np.pi * (np.arange(n, dtype=np.float32) + 0.5) / float(n))
+
+    if fade_top > 0:
+        n = min(fade_top, height)
+        wy[:n] *= _ramp(n)
+    if fade_bottom > 0:
+        n = min(fade_bottom, height)
+        wy[height - n :] *= _ramp(n)[::-1]
+    if fade_left > 0:
+        n = min(fade_left, width)
+        wx[:n] *= _ramp(n)
+    if fade_right > 0:
+        n = min(fade_right, width)
+        wx[width - n :] *= _ramp(n)[::-1]
+    return (wy[:, None] * wx[None, :])[:, :, None]
+
+
+def _resolve_flash_max_side(torch, requested: int) -> int:
+    if requested and requested > 0:
+        return int(requested)
+    if not torch.cuda.is_available():
+        return 2048
+    total_gib = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+    # Flash BF16 uses ~8.38 GiB @ 4096^2 (~6.6 GiB GGUF Q8_0), ~13.8 GiB @ 6144^2, ~21.4 GiB @ 8192^2.
+    if total_gib >= 23.0:
+        return 8192
+    if total_gib >= 15.0:
+        return 6144
+    return 4096
+
+
+def _upscale_one_flash(
+    pipe,
+    torch,
+    input_path: str,
+    output_path: str,
+    args,
+    *,
+    max_side: int,
+    label: str = "",
+) -> int:
+    import numpy as np
+
+    with Image.open(input_path) as raw:
+        raw = ImageOps.exif_transpose(raw)
+        has_alpha = raw.mode in ("RGBA", "LA") or (raw.mode == "P" and "transparency" in raw.info)
+        alpha = raw.convert("RGBA").getchannel("A") if has_alpha else None
+        rgb = raw.convert("RGB")
+
+    factor = int(args.upscale)
+    out_w, out_h = rgb.width * factor, rgb.height * factor
+    t1 = time.monotonic()
+
+    cur_max = int(max_side)
+    result = None
+    while True:
+        try:
+            if out_w <= cur_max and out_h <= cur_max and out_w * out_h <= cur_max * cur_max:
+                print(
+                    f"{label}Flash 2B single-pass shared latent grid ({rgb.width}×{rgb.height} → {out_w}×{out_h}, ×{factor})…",
+                    flush=True,
+                )
+                result = pipe(
+                    rgb,
+                    upscale_factor=factor,
+                    creativity=args.creativity,
+                    overlap=args.overlap,
+                ).images[0]
+                break
+
+            in_tile_w = min(rgb.width, max(64, cur_max // factor))
+            in_tile_h = min(rgb.height, max(64, cur_max // factor))
+            ov_in = max(16, 128 // factor)
+            ov_in = min(ov_in, in_tile_w // 4, in_tile_h // 4)
+            tops = _flash_macro_positions(rgb.height, in_tile_h, ov_in)
+            lefts = _flash_macro_positions(rgb.width, in_tile_w, ov_in)
+            total_tiles = len(tops) * len(lefts)
+            print(
+                f"{label}Flash 2B macro-tiling for {out_w}×{out_h}: {total_tiles} macro-tile(s) "
+                f"({len(lefts)}×{len(tops)}, cap={cur_max}px)…",
+                flush=True,
+            )
+            acc = np.zeros((out_h, out_w, 3), dtype=np.float32)
+            weights = np.zeros((out_h, out_w, 1), dtype=np.float32)
+            done = 0
+            for r_idx, top in enumerate(tops):
+                for c_idx, left in enumerate(lefts):
+                    t_tile = time.monotonic()
+                    crop = rgb.crop((left, top, left + in_tile_w, top + in_tile_h))
+                    tile_img = pipe(
+                        crop,
+                        upscale_factor=factor,
+                        creativity=args.creativity,
+                        overlap=args.overlap,
+                    ).images[0]
+                    tile_arr = np.asarray(tile_img, dtype=np.float32)
+                    th, tw = tile_arr.shape[:2]
+                    oy, ox = top * factor, left * factor
+                    ov_out = ov_in * factor
+                    mask = _flash_blend_mask(
+                        th,
+                        tw,
+                        fade_top=ov_out if r_idx > 0 else 0,
+                        fade_bottom=ov_out if r_idx + 1 < len(tops) else 0,
+                        fade_left=ov_out if c_idx > 0 else 0,
+                        fade_right=ov_out if c_idx + 1 < len(lefts) else 0,
+                    )
+                    acc[oy : oy + th, ox : ox + tw] += tile_arr * mask
+                    weights[oy : oy + th, ox : ox + tw] += mask
+                    done += 1
+                    dt = time.monotonic() - t_tile
+                    elapsed = time.monotonic() - t1
+                    rem = max(0, total_tiles - done) * (elapsed / max(1, done))
+                    pct = int(round(done * 100 / total_tiles))
+                    print(
+                        f"{label}Tile {done}/{total_tiles} ({pct}%) · {dt:.1f}s/tile · ETA ~{rem:.0f}s",
+                        flush=True,
+                    )
+            blended = np.clip(acc / np.maximum(weights, 1e-6), 0.0, 255.0).round().astype(np.uint8)
+            result = Image.fromarray(blended, mode="RGB")
+            break
+        except torch.cuda.OutOfMemoryError:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            next_max = 3072 if cur_max > 3072 else (2048 if cur_max > 2048 else 0)
+            if not next_max:
+                raise
+            print(
+                f"{label}Flash 2B VRAM limit reached at {cur_max}px cap — retrying with {next_max}px macro-tiles…",
+                flush=True,
+            )
+            cur_max = next_max
+
+    if alpha is not None:
+        alpha_up = alpha.resize(result.size, Image.Resampling.LANCZOS)
+        result = result.convert("RGBA")
+        result.putalpha(alpha_up)
+
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    result.save(output_path, format="PNG")
+    print(
+        f"{label}Done: {result.size[0]} × {result.size[1]} saved in {time.monotonic() - t1:.1f}s.",
+        flush=True,
+    )
+    return cur_max
+
+
+def _run_flash_main(args, jobs: list[dict[str, str]], addon_root: Path) -> None:
+    import torch
+    from kandinsky_image_sr.quantization import load_quantized_pipeline
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model_dir = Path(args.flash_model_dir)
+    weights_path = Path(args.flash_weights)
+    if torch.cuda.is_available():
+        major, minor = torch.cuda.get_device_capability(0)
+        if major < 8:
+            print(
+                f"Note: GPU is sm_{major}{minor} (Turing). Flash 2B uses BF16 internally and runs "
+                "fastest on Ampere+ (RTX 30xx+); Native sd.cpp 4B GGUF may be faster on Turing.",
+                flush=True,
+            )
+
+    max_side = _resolve_flash_max_side(torch, int(args.max_flash_side or 0))
+    vae_tag = "TAEF1 preview" if args.taef1 else "FLUX VAE"
+    print(
+        f"Loading Kandinsky ImageSR 2.0 Flash 2B GGUF Q8_0 ({vae_tag}, device={device}, macro-tile cap={max_side}px)…",
+        flush=True,
+    )
+    t0 = time.monotonic()
+    pipe = load_quantized_pipeline(str(model_dir), weights_path, device)
+    if args.taef1:
+        taef1_src = str(args.taef1_dir) if args.taef1_dir else "madebyollin/taef1"
+        pipe.use_taef1(taef1_src, local_files_only=True)
+    print(f"Flash 2B pipeline ready in {time.monotonic() - t0:.1f}s.", flush=True)
+
+    t_batch = time.monotonic()
+    total = len(jobs)
+    for idx, job in enumerate(jobs, 1):
+        label = f"[{idx}/{total}] {job['name']}: " if total > 1 else ""
+        with torch.inference_mode():
+            max_side = _upscale_one_flash(
+                pipe,
+                torch,
+                job["input"],
+                job["output"],
+                args,
+                max_side=max_side,
+                label=label,
+            )
+    if total > 1:
+        print(
+            f"Batch complete: {total} image(s) upscaled with Flash 2B in {time.monotonic() - t_batch:.1f}s.",
+            flush=True,
+        )
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description="Kandinsky ImageSR 2.0 standalone runner")
     parser.add_argument("--addon-root", required=True)
     parser.add_argument("--probe", action="store_true")
+    parser.add_argument("--flash", action="store_true", help="Run Kandinsky ImageSR 2.0 Flash 2B GGUF Q8_0")
+    parser.add_argument("--flash-model-dir", help="Local directory with Flash model_index.json, configs, and FLUX VAE")
+    parser.add_argument("--flash-weights", help="Local path to Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf")
+    parser.add_argument("--taef1", action="store_true", help="Use optional TAEF1 fast preview VAE with Flash 2B")
+    parser.add_argument("--taef1-dir", help="Local directory with offline madebyollin/taef1 weights")
+    parser.add_argument("--max-flash-side", type=int, default=0, help="Max output side per Flash pass (0=auto by VRAM)")
     parser.add_argument("--input")
     parser.add_argument("--output")
     parser.add_argument("--batch-manifest", help="JSON file listing {input, output, name?} items to upscale in one load")
-    parser.add_argument("--upscale", type=int, choices=(2, 4), default=4)
+    parser.add_argument("--upscale", type=int, choices=(1, 2, 4), default=4)
     parser.add_argument("--creativity", type=int, default=4)
     parser.add_argument("--overlap", type=float, default=0.25)
     parser.add_argument("--dtype", choices=("auto", "bf16", "fp16"), default="auto")
@@ -316,7 +564,7 @@ def main(argv=None) -> None:
 
     addon_root = Path(args.addon_root)
     if args.probe:
-        _probe(addon_root)
+        _probe(addon_root, flash=bool(args.flash))
         return
 
     jobs = _load_jobs(args, parser)
@@ -324,6 +572,15 @@ def main(argv=None) -> None:
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
     os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
     _add_source(addon_root)
+
+    if args.flash:
+        if not args.flash_model_dir or not args.flash_weights:
+            parser.error("--flash requires --flash-model-dir and --flash-weights.")
+        _run_flash_main(args, jobs, addon_root)
+        return
+
+    if args.upscale == 1:
+        parser.error("Legacy Diffusers 4B requires --upscale 2 or 4 (use Flash 2B or Native sd.cpp GGUF for ×1).")
 
     import torch
     from kandinsky_image_sr import KandinskyImageSRPipeline

@@ -23,7 +23,7 @@ IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 MAX_OUTPUT_PIXELS = 70_000_000
 VALID_DTYPES = ("auto", "bf16", "fp16")
 VALID_MEMORY_MODES = ("auto", "strata", "strata_pure", "sequential", "model", "gpu")
-VALID_BACKENDS = ("auto", "sdcpp", "diffusers")
+VALID_BACKENDS = ("auto", "sdcpp", "flash", "diffusers")
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _TILE_RE = re.compile(r"fold upscale_tile:\s*item\s+(\d+)/(\d+)")
@@ -48,7 +48,7 @@ def validate_controls(scale, creativity, overlap, dtype, memory_mode, backend="a
     if memory_mode not in VALID_MEMORY_MODES:
         raise ValueError("Choose a listed memory mode (auto, strata, strata_pure, sequential, model or gpu).")
     if backend not in VALID_BACKENDS:
-        raise ValueError("Choose a listed engine (auto, sdcpp or diffusers).")
+        raise ValueError("Choose a listed engine (auto, sdcpp, flash or diffusers).")
 
 
 def target_size(size: tuple[int, int], scale: int) -> tuple[int, int]:
@@ -264,8 +264,9 @@ def _sdcpp_supports_dgl(sd_cli: Path | None) -> bool:
 
 
 def resolve_backend(backend: str, scale: int, sd_cli: Path | None) -> str:
-    """Pick native sd.cpp GGUF Q8_0 (fastest, 4.1 GB, 100% VRAM) or legacy Diffusers."""
+    """Pick native sd.cpp 4B GGUF, Flash 2B GGUF Q8_0, or legacy Diffusers."""
     has_gguf = artifacts.gguf_ready()
+    has_flash = artifacts.flash_ready()
     has_dgl = _sdcpp_supports_dgl(sd_cli)
     has_diffusers = artifacts.ready()
 
@@ -281,27 +282,37 @@ def resolve_backend(backend: str, scale: int, sd_cli: Path | None) -> str:
             )
         return "sdcpp"
 
+    if backend == "flash":
+        if not has_flash:
+            raise RuntimeError(
+                "Kandinsky ImageSR 2.0 Flash 2B GGUF Q8_0 (2.2 GB) is not installed yet. "
+                "Click 'Install Flash 2B GGUF Q8_0' from this tab or Models first."
+            )
+        return "flash"
+
     if backend == "diffusers":
         if scale == 1:
             raise ValueError(
-                "Native ×1 enhancement requires the Kandinsky ImageSR 2.0 Native sd.cpp GGUF Q8_0 pack (4.1 GB). "
-                "Click 'Install Native GGUF Q8_0' first."
+                "Native ×1 enhancement requires Kandinsky ImageSR 2.0 Native sd.cpp GGUF Q8_0 (4.1 GB) "
+                "or Flash 2B GGUF Q8_0 (2.2 GB)."
             )
         if not has_diffusers:
             raise RuntimeError(
                 "Legacy Diffusers BF16 addon is not installed. Install it from Models (variant: Legacy Diffusers) "
-                "or switch Engine to Auto / Native sd.cpp GGUF Q8_0."
+                "or switch Engine to Auto / Native sd.cpp / Flash 2B."
             )
         return "diffusers"
 
-    # Auto: prefer native sd.cpp GGUF Q8_0 whenever installed and supported by sd-cli.
+    # Auto: prefer native sd.cpp GGUF Q8_0, then Flash 2B GGUF Q8_0, then legacy Diffusers.
     if has_gguf and has_dgl:
         return "sdcpp"
+    if has_flash:
+        return "flash"
     if has_diffusers:
         if scale == 1:
             raise ValueError(
-                "Native ×1 enhancement requires the Kandinsky ImageSR 2.0 Native sd.cpp GGUF Q8_0 pack (4.1 GB). "
-                "Click 'Install Native GGUF Q8_0' first."
+                "Native ×1 enhancement requires Kandinsky ImageSR 2.0 Native sd.cpp GGUF Q8_0 (4.1 GB) "
+                "or Flash 2B GGUF Q8_0 (2.2 GB)."
             )
         return "diffusers"
     if has_gguf and not has_dgl:
@@ -310,7 +321,8 @@ def resolve_backend(backend: str, scale: int, sd_cli: Path | None) -> str:
             "Run update.bat --engine."
         )
     raise RuntimeError(
-        "Install Kandinsky ImageSR 2.0 Native sd.cpp GGUF Q8_0 (4.1 GB) from this tab or Models first."
+        "Install Kandinsky ImageSR 2.0 Native GGUF Q8_0 (4.1 GB) or Flash 2B GGUF Q8_0 (2.2 GB) "
+        "from this tab or Models first."
     )
 
 
@@ -585,6 +597,24 @@ def _run_sdcpp_jobs(
         return outputs, zip_path
 
 
+def _flash_cli_args(use_taef1: bool) -> list[str]:
+    args: list[str] = [
+        "--flash",
+        "--flash-model-dir",
+        str(artifacts.flash_model_dir()),
+        "--flash-weights",
+        str(artifacts.flash_gguf_path()),
+    ]
+    if use_taef1:
+        if not artifacts.taef1_ready():
+            raise RuntimeError(
+                "TAEF1 fast preview VAE is not installed locally. "
+                "Re-run 'Install Flash 2B GGUF Q8_0' or uncheck TAEF1 fast preview."
+            )
+        args += ["--taef1", "--taef1-dir", str(artifacts.taef1_dir())]
+    return args
+
+
 def upscale(
     source,
     scale: int = 4,
@@ -594,6 +624,7 @@ def upscale(
     dtype: str = "auto",
     memory_mode: str = "auto",
     backend: str = "auto",
+    use_taef1: bool = False,
     log=print,
 ) -> Path:
     validate_controls(scale, creativity, overlap, dtype, memory_mode, backend)
@@ -611,7 +642,10 @@ def upscale(
         )
         return outputs[0]
 
-    output = sdcpp.unique_output(f"{_safe_prefix(path.stem)}_kandinsky-sr2-x{scale}", "png")
+    is_flash = chosen == "flash"
+    flash_args = _flash_cli_args(bool(use_taef1)) if is_flash else []
+    stem_tag = f"kandinsky-sr2-flash-x{scale}" if is_flash else f"kandinsky-sr2-x{scale}"
+    output = sdcpp.unique_output(f"{_safe_prefix(path.stem)}_{stem_tag}", "png")
     settings.TMP_DIR.mkdir(parents=True, exist_ok=True)
     env = settings.child_env(settings.generation_gpu_index(settings.load_prefs()))
     # Inference must run strictly offline using only downloaded files.
@@ -638,15 +672,21 @@ def upscale(
             str(creativity),
             "--overlap",
             f"{float(overlap):g}",
-            "--dtype",
-            dtype,
-            "--memory-mode",
-            memory_mode,
+            *flash_args,
         ]
-        log(
-            f"Kandinsky ImageSR 2.0: {width} × {height} → {expected[0]} × {expected[1]} "
-            f"(×{scale}, creativity {creativity}/8, t={timestep:g}, memory={memory_mode})."
-        )
+        if not is_flash:
+            command += ["--dtype", dtype, "--memory-mode", memory_mode]
+        if is_flash:
+            vae_note = "TAEF1 preview" if use_taef1 else "FLUX VAE"
+            log(
+                f"Kandinsky ImageSR 2.0 Flash 2B: {width} × {height} → {expected[0]} × {expected[1]} "
+                f"(×{scale}, creativity {creativity}/8, t={timestep:g}, {vae_note})."
+            )
+        else:
+            log(
+                f"Kandinsky ImageSR 2.0: {width} × {height} → {expected[0]} × {expected[1]} "
+                f"(×{scale}, creativity {creativity}/8, t={timestep:g}, memory={memory_mode})."
+            )
         JOB.run(command, log, env=env)
         JOB.check()
         _verify_output(result, expected)
@@ -664,6 +704,7 @@ def upscale_batch(
     dtype: str = "auto",
     memory_mode: str = "auto",
     backend: str = "auto",
+    use_taef1: bool = False,
     folder=None,
     log=print,
 ) -> tuple[list[Path], Path]:
@@ -684,6 +725,7 @@ def upscale_batch(
             dtype=dtype,
             memory_mode=memory_mode,
             backend=backend,
+            use_taef1=use_taef1,
             log=log,
         )
         return [out], out
@@ -701,6 +743,10 @@ def upscale_batch(
     chosen = resolve_backend(backend, scale, sd_cli)
     if chosen == "sdcpp":
         return _run_sdcpp_jobs(specs, scale, creativity, overlap, sd_cli, log)
+
+    is_flash = chosen == "flash"
+    flash_args = _flash_cli_args(bool(use_taef1)) if is_flash else []
+    stem_tag = f"kandinsky-sr2-flash-x{scale}" if is_flash else f"kandinsky-sr2-x{scale}"
 
     settings.TMP_DIR.mkdir(parents=True, exist_ok=True)
     env = settings.child_env(settings.generation_gpu_index(settings.load_prefs()))
@@ -741,15 +787,21 @@ def upscale_batch(
             str(creativity),
             "--overlap",
             f"{float(overlap):g}",
-            "--dtype",
-            dtype,
-            "--memory-mode",
-            memory_mode,
+            *flash_args,
         ]
-        log(
-            f"Kandinsky ImageSR 2.0 batch: {len(specs)} images "
-            f"(×{scale}, creativity {creativity}/8, t={timestep:g}, memory={memory_mode}) — model loads once."
-        )
+        if not is_flash:
+            command += ["--dtype", dtype, "--memory-mode", memory_mode]
+        if is_flash:
+            vae_note = "TAEF1 preview" if use_taef1 else "FLUX VAE"
+            log(
+                f"Kandinsky ImageSR 2.0 Flash 2B batch: {len(specs)} images "
+                f"(×{scale}, creativity {creativity}/8, t={timestep:g}, {vae_note}) — model loads once."
+            )
+        else:
+            log(
+                f"Kandinsky ImageSR 2.0 batch: {len(specs)} images "
+                f"(×{scale}, creativity {creativity}/8, t={timestep:g}, memory={memory_mode}) — model loads once."
+            )
         JOB.run(command, log, env=env)
         JOB.check()
 
@@ -760,11 +812,11 @@ def upscale_batch(
         outputs: list[Path] = []
         for path, result_tmp, _expected in staged:
             JOB.check()
-            dest = _allocate_output(f"{_safe_prefix(path.stem)}_kandinsky-sr2-x{scale}", "png", used)
+            dest = _allocate_output(f"{_safe_prefix(path.stem)}_{stem_tag}", "png", used)
             shutil.move(result_tmp, dest)
             outputs.append(dest)
 
-        zip_path = _allocate_output(f"kandinsky-sr2-x{scale}_batch_{len(outputs)}img", "zip", used)
+        zip_path = _allocate_output(f"{stem_tag}_batch_{len(outputs)}img", "zip", used)
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as archive:
             for out_path in outputs:
                 archive.write(out_path, arcname=out_path.name)

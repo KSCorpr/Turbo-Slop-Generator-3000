@@ -574,6 +574,96 @@ class KandinskySRTests(unittest.TestCase):
         self.assertIn("Tile 2/77 (1%) · 3.5s/tile · ETA ~4m 26s", lines[1])
         self.assertEqual(lines[2], "[E] some real error --- main.cpp:10")
 
+    def _populate_flash_installed(self, *, with_taef1: bool = True):
+        root = addons.root("kandinsky-sr")
+        py = addons.python("kandinsky-sr")
+        py.parent.mkdir(parents=True, exist_ok=True)
+        py.write_bytes(b"py")
+        fast_py = root / "source" / "src" / "kandinsky_image_sr" / "fast.py"
+        fast_py.parent.mkdir(parents=True, exist_ok=True)
+        fast_py.write_text("# stub\n", encoding="utf-8")
+        for filename, size in artifacts.FLASH_BASE_FILES.items():
+            dest = artifacts.flash_model_dir() / filename
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with open(dest, "wb") as fh:
+                sparse_truncate(fh, size)
+        gguf_dest = artifacts.flash_gguf_path()
+        gguf_dest.parent.mkdir(parents=True, exist_ok=True)
+        with open(gguf_dest, "wb") as fh:
+            sparse_truncate(fh, artifacts.FLASH_GGUF_SIZE)
+        if with_taef1:
+            for filename, size in artifacts.TAEF1_FILES.items():
+                dest = artifacts.taef1_dir() / filename
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with open(dest, "wb") as fh:
+                    sparse_truncate(fh, size)
+        (root / "installed.json").write_text(
+            json.dumps({
+                "commit": artifacts.SOURCE_COMMIT,
+                "flash_revision": artifacts.FLASH_REVISION,
+                "flash_gguf_revision": artifacts.FLASH_GGUF_REVISION,
+            }),
+            encoding="utf-8",
+        )
+
+    def test_flash_2b_catalog_install_subprocess_and_macro_tiling(self):
+        from scripts import maintenance
+
+        self.assertIn("flash-gguf", [v for _, v in artifacts.CATALOG_VARIANTS])
+        expected_dirs = maintenance._expected_model_dirs()
+        self.assertIn(settings.model_repo_dir(artifacts.FLASH_REPO).name, expected_dirs)
+        self.assertIn(settings.model_repo_dir(artifacts.FLASH_GGUF_REPO).name, expected_dirs)
+        self.assertIn(settings.model_repo_dir(artifacts.TAEF1_REPO).name, expected_dirs)
+
+        # Catalog install routes flash-gguf to setup_media.py kandinsky-sr --variant flash-gguf.
+        with patch.object(model_catalog.JOB, "run", side_effect=lambda *_, **__: self._populate_flash_installed()) as run:
+            model_catalog.install("addon:kandinsky-sr", variant="flash-gguf", log=lambda _: None)
+        cmd_tail = [str(a) for a in run.call_args.args[0][-3:]]
+        self.assertEqual(cmd_tail, ["kandinsky-sr", "--variant", "flash-gguf"])
+        self.assertTrue(model_catalog.ready("addon:kandinsky-sr", "flash-gguf"))
+        self.assertTrue(model_catalog.ready("addon:kandinsky-sr"))
+
+        entries = {item.key: item for item in inventory.items()}
+        self.assertIn("kandinsky_sr_flash", entries)
+        self.assertIn(artifacts.flash_gguf_dir(), entries["kandinsky_sr_flash"].paths)
+
+        # Auto backend selects flash when only Flash 2B is installed (even for x1 enhance!).
+        self.assertEqual(kandinsky_sr.resolve_backend("auto", 1, None), "flash")
+        self.assertEqual(kandinsky_sr.resolve_backend("flash", 4, None), "flash")
+
+        # Offline subprocess invocation passes --flash, --flash-model-dir, --flash-weights, --taef1, --taef1-dir.
+        def fake_flash_run(cmd, log, env=None):
+            self.assertEqual(env["HF_HUB_OFFLINE"], "1")
+            self.assertEqual(env["TRANSFORMERS_OFFLINE"], "1")
+            cmd_str = [str(c) for c in cmd]
+            self.assertIn("--flash", cmd_str)
+            self.assertIn("--taef1", cmd_str)
+            self.assertEqual(cmd_str[cmd_str.index("--flash-weights") + 1], str(artifacts.flash_gguf_path()))
+            self.assertEqual(cmd_str[cmd_str.index("--taef1-dir") + 1], str(artifacts.taef1_dir()))
+            self.assertEqual(cmd_str[cmd_str.index("--upscale") + 1], "1")
+            out_path = Path(cmd_str[cmd_str.index("--output") + 1])
+            Image.new("RGBA", (128, 96), (30, 60, 90, 180)).save(out_path)
+
+        job = LocalJob()
+        with patch.object(kandinsky_sr, "JOB", job), \
+             patch.object(job, "run", side_effect=fake_flash_run):
+            out = kandinsky_sr.upscale(
+                self.source, 1, 4, backend="flash", use_taef1=True, log=lambda _: None
+            )
+        self.assertTrue(out.is_file())
+        self.assertIn("_kandinsky-sr2-flash-x1-", out.name)
+
+        # Macro-tiling positions & blend mask cover 8192 px cleanly with flush end alignment and 1.0 outer borders.
+        pos = run_kandinsky_sr._flash_macro_positions(2048, 1024, 32)
+        self.assertEqual(pos[0], 0)
+        self.assertEqual(pos[-1], 1024)
+        self.assertEqual(len(pos), 3)
+        mask = run_kandinsky_sr._flash_blend_mask(64, 64, fade_top=0, fade_bottom=16, fade_left=0, fade_right=16)
+        self.assertEqual(mask.shape, (64, 64, 1))
+        self.assertAlmostEqual(float(mask[0, 0, 0]), 1.0, places=5)
+        self.assertGreater(float(mask[63, 63, 0]), 0.0)
+        self.assertLess(float(mask[63, 63, 0]), 0.1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -143,6 +143,9 @@ def items(prefs: dict | None = None) -> list[Item]:
     out.append(Item("kandinsky_sr_gguf", "Kandinsky ImageSR 2.0 · Native GGUF Q8_0 (~4.11 GB)", "Models",
                     [_ksr.gguf_dir()],
                     note="Official GGUF Q8_0 (×1/×2/×4) + FLUX.1-schnell VAE for native sd.cpp (100% VRAM on 11–12 GB)."))
+    out.append(Item("kandinsky_sr_flash", "Kandinsky ImageSR 2.0 Flash 2B · GGUF Q8_0 (~2.2 GB)", "Models",
+                    [_ksr.flash_gguf_dir(), _ksr.flash_model_dir(), _ksr.taef1_dir()],
+                    note="Official MIT Flash 2B GGUF Q8_0 + configs/VAE + optional TAEF1 fast preview VAE."))
     out.append(Item("engine_pbr", "PBR Maps AI runtime", "Engines",
                     [addons.root("pbr") / part for part in
                      (".venv", "installed.json", "constraints.txt")],

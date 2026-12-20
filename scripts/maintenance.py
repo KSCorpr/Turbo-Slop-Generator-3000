@@ -755,6 +755,9 @@ def _expected_model_dirs() -> set[str]:
     repos.update(spec.repo for spec in taesd.SPECS.values())
     # Native sd.cpp Kandinsky ImageSR 2.0 GGUF Q8_0 weights.
     repos.add(kandinsky_sr.GGUF_REPO)
+    repos.add(kandinsky_sr.FLASH_REPO)
+    repos.add(kandinsky_sr.FLASH_GGUF_REPO)
+    repos.add(kandinsky_sr.TAEF1_REPO)
     # FastWan 2.2 5B FullAttn weights (shared UMT5 Q8 + Wan 2.2 VAE).
     repos.update(w.repo for w in fastwan.WEIGHTS.values())
     # MiniMax H3 Video & HyperFlow Flash weights + learned 3D upscaler.

@@ -1,13 +1,16 @@
-"""Pinned Kandinsky ImageSR 2.0 artifacts and download helpers (no Torch import)."""
+"""Pinned Kandinsky ImageSR 2.0 & Flash 2B artifacts and download helpers (no Torch import)."""
 from __future__ import annotations
 
 import json
+import os
+import shutil
 from pathlib import Path
 
 from . import addons, settings, transfers
 
+# kandinsky-image-sr 1.2.0: supports Original 4B (accelerated) AND Flash 2B (GGUF/ConvRot + TAEF1).
 SOURCE_REPO = "kandinskylab/kandinsky-image-sr"
-SOURCE_COMMIT = "6c2405796cf7576b0cffff27acd103d667b91ca8"
+SOURCE_COMMIT = "f36d13393a9383f0139f2c38a23bcacade159d01"
 MODEL_REPO = "kandinskylab/Kandinsky-ImageSR-2.0"
 MODEL_REVISION = "7d5b5ed7def0b45b98f398c0b295a6b1658863db"
 
@@ -23,9 +26,33 @@ GGUF_FILES: dict[str, int] = {
     GGUF_VAE_FILE: 167_666_902,
 }
 
+# Official MIT Kandinsky ImageSR 2.0 Flash 2B · GGUF Q8_0 (2.20 GB DiT + configs + shared FLUX VAE).
+# Shared latent grid with 31x31 sliding neighborhood attention, wavelet color correction, x1/x2/x4.
+FLASH_REPO = "kandinskylab/Kandinsky-ImageSR-2.0-Flash"
+FLASH_REVISION = "18fa6a871d88c80bc02c92cfe36e8d8eaf98bff6"
+FLASH_GGUF_REPO = "kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF"
+FLASH_GGUF_REVISION = "4c1adf1eac12d9a48734c28583c834aa9fb77a6d"
+FLASH_GGUF_FILE = "Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf"
+FLASH_GGUF_SIZE = 2_198_999_776
+FLASH_BASE_FILES: dict[str, int] = {
+    "model_index.json": 477,
+    "transformer/config.json": 2_346,
+    "vae/config.json": 824,
+    "vae/diffusion_pytorch_model.safetensors": 167_666_902,
+}
+
+# Optional tiny autoencoder for ultra-fast Flash preview (~9.8 MB, MIT).
+TAEF1_REPO = "madebyollin/taef1"
+TAEF1_REVISION = "b1b2d00e9e440cfbf3dedb34266864da86016ceb"
+TAEF1_FILES: dict[str, int] = {
+    "config.json": 660,
+    "diffusion_pytorch_model.safetensors": 9_848_636,
+}
+
 CATALOG_VARIANTS: tuple[tuple[str, str], ...] = (
-    ("Native sd.cpp · GGUF Q8_0 (4.1 GB · 100% VRAM · ×1/×2/×4 · recommended)", "gguf"),
-    ("Legacy Diffusers · BF16 (10.4 GB · isolated venv · StrataRing)", "diffusers"),
+    ("Native sd.cpp · 4B GGUF Q8_0 (4.1 GB · 100% VRAM · ×1/×2/×4 · recommended)", "gguf"),
+    ("Flash 2B · GGUF Q8_0 (2.2 GB · shared latent grid · ×1/×2/×4 · fastest on RTX 30xx+)", "flash-gguf"),
+    ("Legacy Diffusers · 4B BF16 (10.4 GB · isolated venv · StrataRing)", "diffusers"),
 )
 
 # Exact legacy Diffusers bundle files (10.42 GB total: 5B baked Kandinsky 5 transformer
@@ -64,15 +91,31 @@ def gguf_dit_path() -> Path:
     return gguf_dir() / GGUF_DIT_FILE
 
 
+def flash_model_dir() -> Path:
+    return settings.model_repo_dir(FLASH_REPO)
+
+
+def flash_gguf_dir() -> Path:
+    return settings.model_repo_dir(FLASH_GGUF_REPO)
+
+
+def flash_gguf_path() -> Path:
+    return flash_gguf_dir() / FLASH_GGUF_FILE
+
+
+def taef1_dir() -> Path:
+    return settings.model_repo_dir(TAEF1_REPO)
+
+
 def gguf_vae_path() -> Path:
-    """Return the native GGUF repo's FLUX VAE, or reuse the identical legacy VAE if present."""
+    """Return the native GGUF repo's FLUX VAE, or reuse an identical local VAE if present."""
     primary = gguf_dir() / GGUF_VAE_FILE
     expected_size = GGUF_FILES[GGUF_VAE_FILE]
     if primary.is_file() and primary.stat().st_size == expected_size:
         return primary
-    legacy = model_dir() / GGUF_VAE_FILE
-    if legacy.is_file() and legacy.stat().st_size == expected_size:
-        return legacy
+    for candidate in (flash_model_dir() / GGUF_VAE_FILE, model_dir() / GGUF_VAE_FILE):
+        if candidate.is_file() and candidate.stat().st_size == expected_size:
+            return candidate
     return primary
 
 
@@ -87,6 +130,44 @@ def gguf_ready() -> bool:
     )
 
 
+def taef1_ready() -> bool:
+    root = taef1_dir()
+    return all(
+        (root / name).is_file() and (root / name).stat().st_size == size
+        for name, size in TAEF1_FILES.items()
+    )
+
+
+def flash_weights_ready() -> bool:
+    gguf_file = flash_gguf_path()
+    if not (gguf_file.is_file() and gguf_file.stat().st_size == FLASH_GGUF_SIZE):
+        return False
+    base = flash_model_dir()
+    return all(
+        (base / name).is_file() and (base / name).stat().st_size == size
+        for name, size in FLASH_BASE_FILES.items()
+    )
+
+
+def _read_marker() -> dict:
+    try:
+        data = json.loads((addons.root("kandinsky-sr") / "installed.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def flash_ready() -> bool:
+    marker = _read_marker()
+    return (
+        addons.ready("kandinsky-sr")
+        and marker.get("commit") == SOURCE_COMMIT
+        and marker.get("flash_gguf_revision") == FLASH_GGUF_REVISION
+        and (addons.root("kandinsky-sr") / "source" / "src" / "kandinsky_image_sr" / "fast.py").is_file()
+        and flash_weights_ready()
+    )
+
+
 def weights_ready() -> bool:
     root = model_dir()
     return all(
@@ -96,12 +177,7 @@ def weights_ready() -> bool:
 
 
 def ready() -> bool:
-    try:
-        marker = json.loads(
-            (addons.root("kandinsky-sr") / "installed.json").read_text(encoding="utf-8")
-        )
-    except (OSError, ValueError):
-        return False
+    marker = _read_marker()
     return (
         addons.ready("kandinsky-sr")
         and marker.get("commit") == SOURCE_COMMIT
@@ -112,7 +188,23 @@ def ready() -> bool:
 
 
 def any_ready() -> bool:
-    return gguf_ready() or ready()
+    return gguf_ready() or flash_ready() or ready()
+
+
+def _reuse_existing_flux_vae(dest: Path, expected_size: int) -> bool:
+    if dest.is_file() and dest.stat().st_size == expected_size:
+        return True
+    for candidate in (gguf_dir() / GGUF_VAE_FILE, model_dir() / GGUF_VAE_FILE, flash_model_dir() / GGUF_VAE_FILE):
+        if candidate == dest:
+            continue
+        if candidate.is_file() and candidate.stat().st_size == expected_size:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(candidate, dest)
+            except OSError:
+                shutil.copyfile(candidate, dest)
+            return True
+    return False
 
 
 def download_gguf(log=print) -> dict[str, Path]:
@@ -160,6 +252,75 @@ def download_gguf(log=print) -> dict[str, Path]:
         out["vae"] = vae_path
 
     return out
+
+
+def download_flash_gguf(log=print) -> dict[str, Path]:
+    """Download Flash 2B GGUF Q8_0 (2.20 GB) + minimal Flash configs/VAE (no 4.07 GB BF16 DiT)."""
+    base_dir = flash_model_dir()
+    base_dir.mkdir(parents=True, exist_ok=True)
+    gguf_root = flash_gguf_dir()
+    gguf_root.mkdir(parents=True, exist_ok=True)
+
+    for filename, size in FLASH_BASE_FILES.items():
+        dest = base_dir / filename
+        if filename == GGUF_VAE_FILE and _reuse_existing_flux_vae(dest, size):
+            log(f"Kandinsky Flash 2B: reused existing FLUX VAE ({dest.name}).")
+            continue
+        if dest.is_file() and dest.stat().st_size == size:
+            log(f"Kandinsky Flash 2B: already installed — {filename}")
+            continue
+        log(f"Downloading Kandinsky Flash 2B config/VAE: {FLASH_REPO} / {filename}")
+        path = Path(
+            transfers.hf_hub_download(
+                repo_id=FLASH_REPO,
+                filename=filename,
+                revision=FLASH_REVISION,
+                local_dir=str(base_dir),
+            )
+        )
+        if path.stat().st_size != size:
+            raise RuntimeError("Incomplete Kandinsky ImageSR 2.0 Flash file: " + filename)
+
+    dit_dest = flash_gguf_path()
+    if dit_dest.is_file() and dit_dest.stat().st_size == FLASH_GGUF_SIZE:
+        log(f"Kandinsky Flash 2B GGUF Q8_0: already installed — {dit_dest.name}")
+    else:
+        log(f"Downloading Kandinsky Flash 2B GGUF Q8_0 (~2.20 GB): {FLASH_GGUF_REPO} / {FLASH_GGUF_FILE}")
+        dit_path = Path(
+            transfers.hf_hub_download(
+                repo_id=FLASH_GGUF_REPO,
+                filename=FLASH_GGUF_FILE,
+                revision=FLASH_GGUF_REVISION,
+                local_dir=str(gguf_root),
+            )
+        )
+        if dit_path.stat().st_size != FLASH_GGUF_SIZE:
+            raise RuntimeError("Incomplete Kandinsky ImageSR 2.0 Flash file: " + FLASH_GGUF_FILE)
+        dit_dest = dit_path
+
+    return {"model_dir": base_dir, "weights": dit_dest}
+
+
+def download_taef1(log=print) -> Path:
+    """Download optional TAEF1 tiny autoencoder (~9.8 MB) for offline Flash fast previews."""
+    root = taef1_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    for filename, size in TAEF1_FILES.items():
+        dest = root / filename
+        if dest.is_file() and dest.stat().st_size == size:
+            continue
+        log(f"Downloading optional TAEF1 fast preview VAE: {TAEF1_REPO} / {filename}")
+        path = Path(
+            transfers.hf_hub_download(
+                repo_id=TAEF1_REPO,
+                filename=filename,
+                revision=TAEF1_REVISION,
+                local_dir=str(root),
+            )
+        )
+        if path.stat().st_size != size:
+            raise RuntimeError("Incomplete TAEF1 file: " + filename)
+    return root
 
 
 def download_models(log=print) -> None:

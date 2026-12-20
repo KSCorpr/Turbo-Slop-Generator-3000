@@ -256,11 +256,18 @@ def install_seed_convrot(precision="w4a8"):
           "No node editor or TensorRT VAE engine is required.", flush=True)
 
 
-def install_kandinsky_sr():
+def install_kandinsky_sr(variant="diffusers"):
     from atelier import kandinsky_sr
     target = addons.root("kandinsky-sr")
     target.mkdir(parents=True, exist_ok=True)
     marker = target / "installed.json"
+    existing_marker = {}
+    try:
+        raw = json.loads(marker.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            existing_marker = raw
+    except (OSError, ValueError):
+        pass
     marker.unlink(missing_ok=True)
     py = environment("kandinsky-sr")
     # CUDA 12.8 supports Turing (RTX 2080 Ti), Ampere (RTX 3060), Ada and Blackwell
@@ -270,15 +277,42 @@ def install_kandinsky_sr():
     print("Downloading & installing PyTorch CUDA 12.8 (~2.7 GB, cached across add-ons)...", flush=True)
     pip(py, "torch==2.7.1+cu128", "--index-url", "https://download.pytorch.org/whl/cu128")
     _install_source(kandinsky_sr.SOURCE_REPO, kandinsky_sr.SOURCE_COMMIT, target / "source")
-    pip(py, "-c", constraints, str(target / "source"))
+    pip(py, "-c", constraints, f"{target / 'source'}[gguf]")
+    if variant == "flash-gguf":
+        try:
+            print("Checking optional NATTEN binary wheel for fast Flash 31×31 attention…", flush=True)
+            pip(py, "-c", constraints, "--only-binary", ":all:", "natten")
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+            print(
+                f"Optional NATTEN binary wheel unavailable ({exc}); "
+                "Flash 2B will use built-in PyTorch neighborhood SDPA.",
+                flush=True,
+            )
     wrapper = ROOT / "scripts/tools/run_kandinsky_sr.py"
-    # Verify GPU, Diffusers 0.41+ and KandinskyImageSRPipeline before the 10.42 GB download.
-    run(py, wrapper, "--addon-root", target, "--probe")
-    kandinsky_sr.download_models()
-    marker.write_text(json.dumps({"commit": kandinsky_sr.SOURCE_COMMIT,
-                                  "revision": kandinsky_sr.MODEL_REVISION}), encoding="utf-8")
-    print("Kandinsky ImageSR 2.0 installed. Use Tools & 3D → Kandinsky SR 2.0 upscale. "
-          "All inference runs offline.", flush=True)
+    probe_args = ["--addon-root", target, "--probe"]
+    if variant == "flash-gguf":
+        probe_args.append("--flash")
+    # Verify GPU, Diffusers 0.41+ and KandinskyImageSRPipeline before downloading weights.
+    run(py, wrapper, *probe_args)
+    new_marker = dict(existing_marker)
+    new_marker["commit"] = kandinsky_sr.SOURCE_COMMIT
+    if variant == "flash-gguf":
+        kandinsky_sr.download_flash_gguf()
+        kandinsky_sr.download_taef1()
+        new_marker["flash_revision"] = kandinsky_sr.FLASH_REVISION
+        new_marker["flash_gguf_revision"] = kandinsky_sr.FLASH_GGUF_REVISION
+        marker.write_text(json.dumps(new_marker), encoding="utf-8")
+        print(
+            "Kandinsky ImageSR 2.0 Flash 2B (GGUF Q8_0 + TAEF1) installed. "
+            "Use Tools & 3D → Kandinsky SR 2.0 upscale (Engine: Flash 2B). All inference runs offline.",
+            flush=True,
+        )
+    else:
+        kandinsky_sr.download_models()
+        new_marker["revision"] = kandinsky_sr.MODEL_REVISION
+        marker.write_text(json.dumps(new_marker), encoding="utf-8")
+        print("Kandinsky ImageSR 2.0 installed. Use Tools & 3D → Kandinsky SR 2.0 upscale. "
+              "All inference runs offline.", flush=True)
 
 
 def install_comfyui_backend():
@@ -413,6 +447,7 @@ def main(argv=None):
         "seedvr2", "seedvr2-convrot", "kandinsky-sr", "pbr", "unlimited-svg", "comfyui-backend",
     ])
     parser.add_argument("--precision", choices=["int8", "w4a8"], default="w4a8")
+    parser.add_argument("--variant", choices=["diffusers", "flash-gguf"], default="diffusers")
     parser.add_argument("--optimizations", action="store_true",
                         help="Install and test optional SeedVR2 Windows attention wheels.")
     args = parser.parse_args(argv)
@@ -420,7 +455,7 @@ def main(argv=None):
         parser.error("--optimizations is available for seedvr2 only")
     settings.configure_local_caches(create=True)
     {"seedvr2": install_seed_optimizations if args.optimizations else install_seed,
-     "kandinsky-sr": install_kandinsky_sr,
+     "kandinsky-sr": lambda: install_kandinsky_sr(args.variant),
      "pbr": install_pbr,
      "unlimited-svg": install_unlimited_svg,
      "comfyui-backend": install_comfyui_backend,

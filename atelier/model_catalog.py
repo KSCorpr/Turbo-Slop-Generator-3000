@@ -188,7 +188,11 @@ def ready(key, variant=None):
         from . import kandinsky_sr
         if raw_variant is None:
             return kandinsky_sr.any_ready()
-        return kandinsky_sr.gguf_ready() if variant == "gguf" else kandinsky_sr.ready()
+        if variant == "gguf":
+            return kandinsky_sr.gguf_ready()
+        if variant == "flash-gguf":
+            return kandinsky_sr.flash_ready()
+        return kandinsky_sr.ready()
     if key == "addon:pbr":
         from . import pbr
         return pbr.ready()
@@ -297,6 +301,8 @@ def install(key, variant=None, log=print):
                 from .engine import comfy_backend
                 comfy_backend.stop_managed()
             command=["setup_sam2.py", name] if name == "sam2" else ["setup_media.py", name]
+            if name == "kandinsky-sr" and variant == "flash-gguf":
+                command += ["--variant", "flash-gguf"]
         elif key.startswith("seed:"):
             addon="seedvr2-convrot" if key.endswith("convrot") else "seedvr2"
             command=["setup_media.py",addon]
