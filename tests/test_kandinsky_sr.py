@@ -664,6 +664,80 @@ class KandinskySRTests(unittest.TestCase):
         self.assertGreater(float(mask[63, 63, 0]), 0.0)
         self.assertLess(float(mask[63, 63, 0]), 0.1)
 
+    def test_native_sdcpp_batch_chunks_large_tile_counts_below_dgl_expression_limit(self):
+        import re
+        import zipfile
+        from atelier import hardware
+        from atelier.engine import sdcpp
+
+        self._populate_gguf_installed()
+        # 10 images of 2048x1344 at x4 (77 tiles each = 770 tiles total) -> chunks of 4 + 4 + 2 (<= 350 tiles each).
+        specs = [(self.root / f"img_{i:02d}.png", (2048, 1344), (8192, 5376)) for i in range(10)]
+        chunks = kandinsky_sr.chunk_sdcpp_specs(specs, scale=4, overlap=0.25)
+        self.assertEqual([len(c) for c in chunks], [4, 4, 2])
+        for c in chunks:
+            self.assertLessEqual(
+                sum(kandinsky_sr.estimate_tiles(s[1], 4, 0.25)[2] for s in c),
+                kandinsky_sr.SDCPP_DGL_MAX_TILES_PER_RUN,
+            )
+
+        # Progress logger with image_offset keeps global Image X/10 numbering across chunks.
+        prog_lines: list[str] = []
+        ticks = iter([1.0, 2.5])
+        logger = kandinsky_sr.make_sdcpp_progress_logger(
+            prog_lines.append, total_images=10, image_offset=4, clock=lambda: next(ticks)
+        )
+        logger("[V] map upscale_image: item 1/4 --- executor.cpp:179")
+        logger("[V] fold upscale_tile: item 1/77 --- executor.cpp:179")
+        logger("[V] fold upscale_tile: item 2/77 --- executor.cpp:179")
+        self.assertEqual(prog_lines[0], "Image 5/10…")
+        self.assertTrue(prog_lines[1].startswith("Image 5/10 · Tile 1/77"))
+        self.assertTrue(prog_lines[2].startswith("Image 5/10 · Tile 2/77"))
+
+        # End-to-end chunked execution saves images progressively after each chunk and zips all outputs.
+        batch_imgs = []
+        for i in range(5):
+            p = self.root / f"tile_img_{i}.png"
+            Image.new("RGB", (64, 64), (10 + i * 20, 40, 80)).save(p)
+            batch_imgs.append(str(p))
+
+        ampere = hardware.Gpu(0, "RTX 3060", 12, "ampere", True, "8.6")
+        sd_cli = self.root / "sd-cli"
+        help_txt = "--script --auto-fit on|off --max-vram --max-ram --disable-prefetch --attn-type"
+        chunk_job_counts: list[int] = []
+        saved_before_chunk: list[int] = []
+        logs: list[str] = []
+
+        def fake_sdcpp_run(cmd, log=None, gpu_index=None, all_gpus=False):
+            saved_before_chunk.append(len(list(settings.OUTPUT_DIR.glob("*.png"))))
+            script_p = Path(cmd[cmd.index("--script") + 1])
+            text = script_p.read_text(encoding="utf-8")
+            pairs = re.findall(r'\{input = ("[^"]+"), output = ("[^"]+")\}', text)
+            chunk_job_counts.append(len(pairs))
+            for src_raw, dst_raw in pairs:
+                src_p = Path(json.loads(src_raw))
+                dst_p = Path(json.loads(dst_raw))
+                with Image.open(src_p) as im:
+                    w, h = im.size
+                Image.new("RGB", (w * 2, h * 2), (90, 120, 150)).save(dst_p)
+
+        with patch.object(kandinsky_sr, "SDCPP_DGL_MAX_TILES_PER_RUN", 2), \
+             patch.object(hardware, "detect_gpus", return_value=(ampere,)), \
+             patch.object(settings, "find_sd_cli", return_value=sd_cli), \
+             patch.object(sdcpp, "binary_help", return_value=help_txt), \
+             patch.object(sdcpp, "run", side_effect=fake_sdcpp_run):
+            outputs, archive = kandinsky_sr.upscale_batch(
+                batch_imgs, 2, 4, overlap=0.25, backend="sdcpp", log=logs.append
+            )
+
+        self.assertEqual(chunk_job_counts, [2, 2, 1])
+        # Progressive persistence: chunk 1's 2 PNGs are already on disk before chunk 2 runs, etc.
+        self.assertEqual(saved_before_chunk, [0, 2, 4])
+        self.assertEqual(len(outputs), 5)
+        self.assertTrue(any("split into 3 chunks" in line for line in logs))
+        with zipfile.ZipFile(archive, "r") as zf:
+            self.assertEqual(len(zf.namelist()), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

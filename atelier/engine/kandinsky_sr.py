@@ -21,6 +21,12 @@ IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 # Allow up to 8K (8192 x 8192 = 67.1 MP), matching the model card's 4K -> 8K benchmark
 # and staying safely below sd.cpp DGL's 1 GiB float32 RGB accumulator limit (~89.4 MP).
 MAX_OUTPUT_PIXELS = 70_000_000
+# sd.cpp's DGL executor hard-caps total AST expression visits at 100,000 per --script
+# invocation (src/dgl/executor.cpp). One upscale_tile iteration costs ~160 visits
+# (~625 tiles ceiling), so chunking multi-image batches at <= 350 tiles/run keeps
+# every invocation safely below the limit while preserving single-load speed on
+# normal batches and saving completed images progressively.
+SDCPP_DGL_MAX_TILES_PER_RUN = 350
 VALID_DTYPES = ("auto", "bf16", "fp16")
 VALID_MEMORY_MODES = ("auto", "strata", "strata_pure", "sequential", "model", "gpu")
 VALID_BACKENDS = ("auto", "sdcpp", "flash", "diffusers")
@@ -72,6 +78,31 @@ def estimate_tiles(size: tuple[int, int], scale: int, overlap: float = 0.25) -> 
     return cols, rows, cols * rows
 
 
+def chunk_sdcpp_specs(
+    specs: list[tuple[Path, tuple[int, int], tuple[int, int]]],
+    scale: int,
+    overlap: float = 0.25,
+    max_tiles: int | None = None,
+) -> list[list[tuple[Path, tuple[int, int], tuple[int, int]]]]:
+    """Pack batch specs into DGL chunks so each sd-cli run stays within max_tiles."""
+    limit = max(1, int(SDCPP_DGL_MAX_TILES_PER_RUN if max_tiles is None else max_tiles))
+    chunks: list[list[tuple[Path, tuple[int, int], tuple[int, int]]]] = []
+    current: list[tuple[Path, tuple[int, int], tuple[int, int]]] = []
+    current_tiles = 0
+    for spec in specs:
+        tiles = estimate_tiles(spec[1], scale, overlap)[2]
+        if current and current_tiles + tiles > limit:
+            chunks.append(current)
+            current = [spec]
+            current_tiles = tiles
+        else:
+            current.append(spec)
+            current_tiles += tiles
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 def _format_eta(seconds: float) -> str:
     sec = max(0, int(round(seconds)))
     if sec < 60:
@@ -83,15 +114,23 @@ def _format_eta(seconds: float) -> str:
     return f"{hrs}h {mins:02d}m"
 
 
-def make_sdcpp_progress_logger(log, *, total_images: int = 1, clock=time.monotonic):
+def make_sdcpp_progress_logger(
+    log,
+    *,
+    total_images: int = 1,
+    image_offset: int = 0,
+    clock=time.monotonic,
+):
     """Wrap sd-cli verbose output into clean per-tile progress lines with ETA.
 
     Keeps all errors, warnings, and model loading lines while filtering per-tile
     VRAM workspace allocation spam that otherwise makes multi-tile runs look stuck.
     """
+    offset = max(0, int(image_offset))
+    total_imgs = max(1, int(total_images))
     state: dict[str, object] = {
-        "img_idx": 1,
-        "img_total": max(1, int(total_images)),
+        "img_idx": offset + 1,
+        "img_total": total_imgs,
         "tile_idx": 0,
         "tile_total": 0,
         "tile_start": None,
@@ -108,8 +147,11 @@ def make_sdcpp_progress_logger(log, *, total_images: int = 1, clock=time.monoton
 
         m_img = _IMG_RE.search(cleaned)
         if m_img:
-            state["img_idx"] = int(m_img.group(1))
-            state["img_total"] = int(m_img.group(2))
+            state["img_idx"] = offset + int(m_img.group(1))
+            if total_imgs <= 1:
+                state["img_total"] = int(m_img.group(2))
+            state["tile_idx"] = 0
+            state["tile_start"] = None
             log(f"Image {state['img_idx']}/{state['img_total']}…")
             return
 
@@ -399,8 +441,8 @@ fn upscale_tile(state, index, pixels, geometry, predict, vae, rng, sigmas, windo
     row = math::floor(index / cols)
     col = index - row * cols
     s = geometry.side
-    left = math::min(col * geometry.stride, geometry.width - s)
-    top = math::min(row * geometry.stride, geometry.height - s)
+    left = math::min(col * geometry.stride, geometry.max_x)
+    top = math::min(row * geometry.stride, geometry.max_y)
     tile = tensor::crop(pixels, axes = [0, 1], start = [left, top], size = [s, s])
     enlarged = {enlarge_expr}
     encoded = vae_encode(vae, enlarged, rng = rng, posterior = "mode")
@@ -414,7 +456,7 @@ fn upscale_tile(state, index, pixels, geometry, predict, vae, rng, sigmas, windo
     weight = tensor::mul(wx, tensor::reshape(wy, [1, 1024]))
     x = left * geometry.factor
     y = top * geometry.factor
-    pad = [x, geometry.width * geometry.factor - x - 1024, y, geometry.height * geometry.factor - y - 1024]
+    pad = [x, geometry.out_w_rem - x, y, geometry.out_h_rem - y]
     return {{
         pixels = tensor::add(state.pixels, tensor::pad(tensor::mul(decoded, weight), pad)),
         weights = tensor::add(state.weights, tensor::pad(weight, pad))
@@ -431,8 +473,10 @@ fn upscale_image(job, predict, vae, rng, sigmas, window, f, tile_side, tile_stri
     height = padded[1]
     cols = 1 + math::ceil_div(width - tile_side, tile_stride)
     rows = 1 + math::ceil_div(height - tile_side, tile_stride)
-    geometry = {{width = width, height = height, cols = cols, rows = rows, side = tile_side, stride = tile_stride, factor = f}}
-    initial = {{pixels = tensor::zeros([width * f, height * f, 3, 1]), weights = tensor::zeros([width * f, height * f])}}
+    out_w = width * f
+    out_h = height * f
+    geometry = {{cols = cols, rows = rows, side = tile_side, stride = tile_stride, factor = f, max_x = width - tile_side, max_y = height - tile_side, out_w_rem = out_w - 1024, out_h_rem = out_h - 1024}}
+    initial = {{pixels = tensor::zeros([out_w, out_h, 3, 1]), weights = tensor::zeros([out_w, out_h])}}
     tiles = tensor::to_list(tensor::arange(0, cols * rows))
     sum = fold(tiles, initial, process = upscale_tile, pixels = pixels, geometry = geometry, predict = predict,
                vae = vae, rng = rng, sigmas = sigmas, window = window)
@@ -503,88 +547,119 @@ def _run_sdcpp_jobs(
     dit_path = artifacts.gguf_dit_path()
     vae_path = artifacts.gguf_vae_path()
 
-    settings.TMP_DIR.mkdir(parents=True, exist_ok=True)
-    with JOB.session(), tempfile.TemporaryDirectory(prefix="ksr2-sdcpp-", dir=settings.TMP_DIR) as temporary:
-        temp_dir = Path(temporary)
-        dgl_jobs: list[tuple[Path, Path]] = []
-        staged: list[tuple[Path, Path, Image.Image | None, tuple[int, int]]] = []
-        for idx, (path, _dims, expected) in enumerate(specs):
-            JOB.check()
-            rgb_in = temp_dir / f"{idx:04d}_in.png"
-            out_tmp = temp_dir / f"{idx:04d}_out.png"
-            alpha = _prepare_rgb_and_alpha(path, rgb_in)
-            dgl_jobs.append((rgb_in, out_tmp))
-            staged.append((path, out_tmp, alpha, expected))
-
-        script_path = temp_dir / "kandinsky_sr.dgl"
-        script_text = build_sdcpp_dgl_script(
-            dit_path=dit_path,
-            vae_path=vae_path,
-            jobs=dgl_jobs,
-            scale=scale,
-            timestep=timestep,
-            overlap=overlap,
-            attn_type=attn_type,
+    chunks = chunk_sdcpp_specs(specs, scale, overlap)
+    gpu_label = f"{sel_gpu.name} ({sel_gpu.vram_gb:.0f} GB)" if sel_gpu else "CPU"
+    if len(specs) == 1:
+        _path, (w, h), (tw, th) = specs[0]
+        cols, rows, total_tiles = estimate_tiles((w, h), scale, overlap)
+        tile_word = "tile" if total_tiles == 1 else "tiles"
+        log(
+            f"Kandinsky ImageSR 2.0 [native sd.cpp GGUF Q8_0 · {gpu_label}]: "
+            f"{w} × {h} → {tw} × {th} (×{scale}, {total_tiles} {tile_word} [{cols}×{rows}], "
+            f"creativity {creativity}/8, t={timestep:g}, attn={attn_type})."
         )
-        script_path.write_text(script_text, encoding="utf-8")
-
-        gpu_label = f"{sel_gpu.name} ({sel_gpu.vram_gb:.0f} GB)" if sel_gpu else "CPU"
-        if len(specs) == 1:
-            path, (w, h), (tw, th) = specs[0]
-            cols, rows, total_tiles = estimate_tiles((w, h), scale, overlap)
-            tile_word = "tile" if total_tiles == 1 else "tiles"
-            log(
-                f"Kandinsky ImageSR 2.0 [native sd.cpp GGUF Q8_0 · {gpu_label}]: "
-                f"{w} × {h} → {tw} × {th} (×{scale}, {total_tiles} {tile_word} [{cols}×{rows}], "
-                f"creativity {creativity}/8, t={timestep:g}, attn={attn_type})."
-            )
-        else:
-            total_tiles = sum(estimate_tiles(dims, scale, overlap)[2] for _, dims, _ in specs)
+    else:
+        total_tiles = sum(estimate_tiles(dims, scale, overlap)[2] for _, dims, _ in specs)
+        if len(chunks) == 1:
             log(
                 f"Kandinsky ImageSR 2.0 batch [native sd.cpp GGUF Q8_0 · {gpu_label}]: "
                 f"{len(specs)} images · {total_tiles} tiles total (×{scale}, creativity {creativity}/8, "
                 f"t={timestep:g}) — model loads once in VRAM."
             )
-
-        progress_log = make_sdcpp_progress_logger(log, total_images=len(specs))
-        cmd = sdcpp.build_dgl_cmd(
-            sd_cli,
-            script_path,
-            auto_fit=use_auto_fit,
-            max_vram=max_vram,
-            max_ram=max_ram,
-        )
-        try:
-            sdcpp.run(cmd, log=progress_log, gpu_index=gpu_index, all_gpus=False)
-        except sdcpp.VramError:
-            retry_vram = sdcpp.retry_vram_arg(max_vram) if "--max-vram" in known else ""
-            if retry_vram == max_vram and "--disable-prefetch" not in known:
-                raise
-            log("Kandinsky ImageSR 2.0 ran out of VRAM — retrying once with a tighter VRAM budget.")
-            retry_cmd = sdcpp.build_dgl_cmd(
-                sd_cli,
-                script_path,
-                auto_fit=use_auto_fit,
-                max_vram=retry_vram,
-                max_ram=max_ram,
+        else:
+            log(
+                f"Kandinsky ImageSR 2.0 batch [native sd.cpp GGUF Q8_0 · {gpu_label}]: "
+                f"{len(specs)} images · {total_tiles} tiles total (×{scale}, creativity {creativity}/8, "
+                f"t={timestep:g}) — split into {len(chunks)} chunks (≤ {SDCPP_DGL_MAX_TILES_PER_RUN} tiles/run "
+                f"for sd.cpp DGL expression limit)."
             )
-            if "--disable-prefetch" in known:
-                retry_cmd.append("--disable-prefetch")
-            sdcpp.run(retry_cmd, log=make_sdcpp_progress_logger(log, total_images=len(specs)),
-                      gpu_index=gpu_index, all_gpus=False)
-        JOB.check()
 
-        for path, out_tmp, alpha, expected in staged:
-            _verify_output(out_tmp, expected, label=path.name if len(staged) > 1 else "")
-            _reattach_alpha(out_tmp, alpha, expected)
+    settings.TMP_DIR.mkdir(parents=True, exist_ok=True)
+    used: set[Path] = set()
+    outputs: list[Path] = []
+    image_offset = 0
 
-        used: set[Path] = set()
-        outputs: list[Path] = []
-        for path, out_tmp, _alpha, _expected in staged:
+    with JOB.session():
+        for chunk_idx, chunk_specs in enumerate(chunks, start=1):
             JOB.check()
-            dest = _allocate_output(f"{_safe_prefix(path.stem)}_kandinsky-sr2-x{scale}", "png", used)
-            shutil.move(out_tmp, dest)
-            outputs.append(dest)
+            chunk_tiles = sum(estimate_tiles(dims, scale, overlap)[2] for _, dims, _ in chunk_specs)
+            if len(chunks) > 1:
+                first_img = image_offset + 1
+                last_img = image_offset + len(chunk_specs)
+                img_range = f"image {first_img}" if first_img == last_img else f"images {first_img}–{last_img}"
+                log(f"Chunk {chunk_idx}/{len(chunks)}: {img_range} ({chunk_tiles} tiles)…")
+
+            with tempfile.TemporaryDirectory(prefix="ksr2-sdcpp-", dir=settings.TMP_DIR) as temporary:
+                temp_dir = Path(temporary)
+                dgl_jobs: list[tuple[Path, Path]] = []
+                staged: list[tuple[Path, Path, Image.Image | None, tuple[int, int]]] = []
+                for idx, (path, _dims, expected) in enumerate(chunk_specs):
+                    JOB.check()
+                    rgb_in = temp_dir / f"{idx:04d}_in.png"
+                    out_tmp = temp_dir / f"{idx:04d}_out.png"
+                    alpha = _prepare_rgb_and_alpha(path, rgb_in)
+                    dgl_jobs.append((rgb_in, out_tmp))
+                    staged.append((path, out_tmp, alpha, expected))
+
+                script_path = temp_dir / "kandinsky_sr.dgl"
+                script_text = build_sdcpp_dgl_script(
+                    dit_path=dit_path,
+                    vae_path=vae_path,
+                    jobs=dgl_jobs,
+                    scale=scale,
+                    timestep=timestep,
+                    overlap=overlap,
+                    attn_type=attn_type,
+                )
+                script_path.write_text(script_text, encoding="utf-8")
+
+                progress_log = make_sdcpp_progress_logger(
+                    log, total_images=len(specs), image_offset=image_offset
+                )
+                cmd = sdcpp.build_dgl_cmd(
+                    sd_cli,
+                    script_path,
+                    auto_fit=use_auto_fit,
+                    max_vram=max_vram,
+                    max_ram=max_ram,
+                )
+                try:
+                    sdcpp.run(cmd, log=progress_log, gpu_index=gpu_index, all_gpus=False)
+                except sdcpp.VramError:
+                    retry_vram = sdcpp.retry_vram_arg(max_vram) if "--max-vram" in known else ""
+                    if retry_vram == max_vram and "--disable-prefetch" not in known:
+                        raise
+                    log("Kandinsky ImageSR 2.0 ran out of VRAM — retrying once with a tighter VRAM budget.")
+                    retry_cmd = sdcpp.build_dgl_cmd(
+                        sd_cli,
+                        script_path,
+                        auto_fit=use_auto_fit,
+                        max_vram=retry_vram,
+                        max_ram=max_ram,
+                    )
+                    if "--disable-prefetch" in known:
+                        retry_cmd.append("--disable-prefetch")
+                    sdcpp.run(
+                        retry_cmd,
+                        log=make_sdcpp_progress_logger(
+                            log, total_images=len(specs), image_offset=image_offset
+                        ),
+                        gpu_index=gpu_index,
+                        all_gpus=False,
+                    )
+                JOB.check()
+
+                for path, out_tmp, alpha, expected in staged:
+                    _verify_output(out_tmp, expected, label=path.name if len(specs) > 1 else "")
+                    _reattach_alpha(out_tmp, alpha, expected)
+
+                for path, out_tmp, _alpha, _expected in staged:
+                    JOB.check()
+                    dest = _allocate_output(f"{_safe_prefix(path.stem)}_kandinsky-sr2-x{scale}", "png", used)
+                    shutil.move(out_tmp, dest)
+                    outputs.append(dest)
+
+            image_offset += len(chunk_specs)
 
         if len(outputs) == 1:
             return outputs, outputs[0]
