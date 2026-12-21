@@ -16,6 +16,7 @@ EXTENSIONS = model_store.WEIGHTS | {".json", ".txt", ".py", ".model", ".jinja"}
 RETIRED_REPOS = {
     "speridlabs/idol", "akhaliq/idol-turbo", "facebook/dinov3-vith16plus-pretrain-lvd1689m",
     "black-forest-labs/FLUX.2-dev", "vantagewithai/LTX-2.5-GGUF", "Lightricks/LTX-2.5",
+    "Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF", "city96/umt5-xxl-encoder-gguf", "Comfy-Org/Wan-2.2",
     "VAST-AI/TripoSplat",
 }
 
@@ -127,12 +128,8 @@ def discover():
     for root, repo, revision in _roots():
         for path in _files(root):
             add(path, repo, path.relative_to(root).as_posix(), revision)
-    from . import fastwan
-    for spec in fastwan.WEIGHTS.values():
-        if spec.path().is_file():
-            add(spec.path(), spec.repo, spec.filename, spec.revision)
-    # Kandinsky SR / PBR / Unlimited-SVG use nested repo paths, whereas the DMD LoRA is renamed.
-    from . import kandinsky_sr, moss_dmd, pbr, unlimited_svg
+    # Kandinsky SR / PBR use nested repo paths, whereas the DMD LoRA is renamed.
+    from . import kandinsky_sr, moss_dmd, pbr
     for filename in kandinsky_sr.FILES:
         add(kandinsky_sr.model_dir() / filename, kandinsky_sr.MODEL_REPO, filename, kandinsky_sr.MODEL_REVISION)
     for filename in kandinsky_sr.GGUF_FILES:
@@ -145,8 +142,6 @@ def discover():
     for filename in pbr.FP16_FILES:
         add(pbr.iid_dir() / filename, pbr.IID_REPO, filename, pbr.IID_REVISION)
         add(pbr.normals_dir() / filename, pbr.NORMALS_REPO, filename, pbr.NORMALS_REVISION)
-    for filename in unlimited_svg.FILES:
-        add(unlimited_svg.model_dir() / filename, unlimited_svg.REPO, filename, unlimited_svg.REVISION)
     add(moss_dmd.path(), moss_dmd.REPO, moss_dmd.FILENAME, moss_dmd.REVISION)
     for key, spec in addons.SEED_MODELS.items():
         add(addons.root("seedvr2") / "models" / spec, "AInVFX/SeedVR2_comfyUI", spec)

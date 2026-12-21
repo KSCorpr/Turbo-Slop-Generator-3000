@@ -8,7 +8,6 @@ import sys
 from . import (
     addons,
     downloader,
-    fastwan,
     h3_image_fidelity,
     h3_image_pdmd,
     krea_distill,
@@ -42,11 +41,12 @@ def packages(prefs=None):
     images = [
         Package(
             "image:" + m.id,
-            f"Vintage restore · {m.name}" if m.defaults.get("restoration_only") else m.name,
-            "Toolkit" if m.defaults.get("restoration_only") else "Image generation",
+            m.name,
+            "Image generation",
             m.description,
         )
         for m in registry.load_base_models(prefs or settings.load_prefs())
+        if not m.defaults.get("restoration_only")
     ]
     toolkit = [
         ("depth", "Depth Anything 3 · Small", "Depth and normals (DA3-SMALL, ~137 MB); one shared installation for all depth tools.", ()),
@@ -88,23 +88,14 @@ def packages(prefs=None):
         Package("addon:kandinsky-sr", "Kandinsky ImageSR 2.0 · 1-step upscaler", "Toolkit",
                 "Prompt-free one-step diffusion upscaler & ×1 enhancer by Kandinsky Lab (MIT + Apache-2.0 FLUX.1 VAE). "
                 "Recommended: Native sd.cpp GGUF Q8_0 (4.1 GB · 100% VRAM on 11–12 GB GPUs · 43.14 dB PSNR · ×1/×2/×4 · no Torch venv). "
-                "Legacy Diffusers BF16 (10.4 GB) remains available as an optional variant.",
+                "Flash 2B GGUF Q8_0 (2.2 GB) and Legacy Diffusers BF16 (10.4 GB) are also available.",
                 _kandinsky_sr_variants()),
         Package("addon:pbr", "PBR Maps AI · Marigold IID + Normals", "Toolkit",
                 "Optional AI PBR decomposition (de-lit Albedo, Roughness, Metallic, Normals) via public "
                 "Marigold FP16 pipelines (~4.31 GB deduplicated). Fast analytical PBR works without installing this."),
-        Package("addon:unlimited-svg", "Unlimited-SVG · Image to editable SVG", "Toolkit",
-                "Baidu ERNIE Multimodal image-to-SVG converter (MIT license, 0.5B active MoE parameters, "
-                "2048 × 2048 global view). Redraws CAD, diagrams, logos and illustrations into structured "
-                "multi-layer .svg files (~6.68 GB pinned weights in an isolated Transformers 4.46 venv)."),
         Package("addon:comfyui-backend", "ComfyUI backend · local inference server", "Toolkit",
                 "Managed isolated ComfyUI + ComfyUI-GGUF runtime for Settings → Generation backend. "
                 "Keeps models cached in RAM/VRAM between runs and shares Turbo-Slop's models/ folder."),
-        Package(fastwan.PACKAGE, "FastWan 2.2 · 5B FullAttn", "Video & 3D",
-                "Tools & 3D → FastWan 2.2 Video. Three-step text or image animation via sd.cpp. "
-                "The two versions share UMT5 Q8 and the Wan 2.2 VAE (7.45 GB combined). "
-                "The complete pack is about 11.7 GB for Q6 or 12.9 GB for Q8.",
-                fastwan.VARIANTS),
         Package("video:minimax-h3", "MiniMax H3 Video & HyperFlow Flash", "Video & 3D",
                 "Synchronized 24 fps video + stereo audio via native sd-cli (--mode vid_gen). "
                 "HyperFlow H3 Flash Q4_K_M (9.05 GB, 4-8 steps) + Sol-H3-VAE (1.99 GB) + shared H3 encoder "
@@ -196,14 +187,9 @@ def ready(key, variant=None):
     if key == "addon:pbr":
         from . import pbr
         return pbr.ready()
-    if key == "addon:unlimited-svg":
-        from . import unlimited_svg
-        return unlimited_svg.ready()
     if key == "addon:comfyui-backend":
         from .engine import comfy_backend
         return comfy_backend.is_managed_installed()
-    if key == fastwan.PACKAGE:
-        return fastwan.ready(variant)
     if key == ltx_video.PACKAGE:
         return ltx_video.ready(variant)
     if key == "video:minimax-h3":
@@ -272,8 +258,6 @@ def install(key, variant=None, log=print):
             h3_image_pdmd.install(log)
         elif key.startswith("taesd:"):
             taesd.install(key[6:], log)
-        elif key == fastwan.PACKAGE:
-            fastwan.verified(variant, download=True, check=JOB.check, log=log)
         elif key == ltx_video.PACKAGE:
             ltx_video.verified(variant, include_audio=True, include_upscaler=True,
                                download=True, check=JOB.check, log=log)

@@ -217,7 +217,6 @@ _quiet_connection_reset()
 
 from atelier import APP_NAME, __version__, hardware, i18n, net, settings
 from atelier.ui.convert_tab import build_convert_tab
-from atelier.ui.fastwan_tab import build_fastwan_tab
 from atelier.ui.generate_tab import build_generative_tab
 from atelier.ui.library_tab import build_library_tab
 from atelier.ui.manage_tab import build_manage_tab
@@ -231,12 +230,8 @@ from atelier.ui.theme import CSS, SHORTCUTS, theme
 from atelier.ui.history_tab import build_history_tab
 from atelier.ui.widgets import ImageHandoff
 from atelier.ui.toolkit_tab import build_toolkit_tab
-from atelier.ui.media_tabs import build_seedvr2_tab
 from atelier.ui.kandinsky_sr_tab import build_kandinsky_sr_tab
-from atelier.ui.vintage_restore_tab import build_vintage_restore_tab
 from atelier.ui.pbr_tab import build_pbr_tab
-from atelier.ui.unlimited_svg_tab import build_unlimited_svg_tab
-from atelier.ui.saul_bass_poster_tab import build_saul_bass_poster_tab
 
 # Force le thème choisi (clair/sombre) quel que soit le réglage du navigateur/OS.
 def _head_for(mode: str) -> str:
@@ -348,18 +343,13 @@ def build_app() -> gr.Blocks:
                                       tabs=tabs, parent_tabs=tool_tabs,
                                       prompt_boxes=prompt_boxes,
                                       generation_tabs=generation_tabs)
-                    build_vintage_restore_tab()
-                    build_saul_bass_poster_tab()
                     build_pbr_tab()
-                    build_unlimited_svg_tab()
                     build_png_style_tab()
                     build_h3_video_tab()
                     build_ltx_video_tab()
-                    build_fastwan_tab()
                     build_threed_tab(pending_3d=pending_3d, tabs=tabs,
                                      parent_tabs=tool_tabs)
                     build_kandinsky_sr_tab()
-                    build_seedvr2_tab()
 
             build_history_tab(tabs=tabs, generation_tabs=generation_tabs,
                               prompt_boxes=prompt_boxes)

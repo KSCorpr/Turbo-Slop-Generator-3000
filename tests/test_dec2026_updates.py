@@ -1,4 +1,4 @@
-"""Tests for Dec 2026 updates: sd.cpp --max-ram, H3 Image LoRAs (Fidelity + pDMD 2-step), and Unlimited-SVG."""
+"""Tests for Dec 2026 updates: sd.cpp --max-ram and H3 Image LoRAs (Fidelity + pDMD 2-step)."""
 from __future__ import annotations
 
 import os
@@ -10,23 +10,17 @@ from unittest.mock import patch
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
 
 import gradio as gr
-from PIL import Image
 
 from atelier import (
-    addons,
     h3_image_fidelity,
     h3_image_pdmd,
-    inventory,
     model_catalog,
     registry,
     sampling,
     settings,
-    unlimited_svg as svg_artifacts,
 )
-from atelier.engine import generate, h3_video as h3_video_engine, sdcpp, unlimited_svg as svg_engine
-from atelier.ui import settings_tab, unlimited_svg_tab
-from scripts import maintenance
-from scripts.tools import run_unlimited_svg
+from atelier.engine import generate, h3_video as h3_video_engine, sdcpp
+from atelier.ui import settings_tab
 
 
 class MaxRamWiringTests(unittest.TestCase):
@@ -167,74 +161,6 @@ class H3ImageLorasTests(unittest.TestCase):
                 self.assertEqual(cmd_pdmd[cmd_pdmd.index("--scheduler") + 1], "simple")
                 self.assertEqual(cmd_pdmd[cmd_pdmd.index("--flow-shift") + 1], "12.0")
                 self.assertIn(f"<lora:{h3_image_pdmd.LORA_NAME}:1>", cmd_pdmd[cmd_pdmd.index("-p") + 1])
-
-
-class UnlimitedSvgTests(unittest.TestCase):
-    def test_runner_helpers_flatten_alpha_pad_2048_and_validate_svg(self):
-        rgba = Image.new("RGBA", (200, 100), (255, 0, 0, 0))
-        flat = run_unlimited_svg.flatten_alpha(rgba)
-        self.assertEqual(flat.mode, "RGB")
-        self.assertEqual(flat.getpixel((0, 0)), (255, 255, 255))
-
-        padded = run_unlimited_svg.prepare_input_image(rgba, size=256)
-        self.assertEqual(padded.size, (256, 256))
-        # Top padding bar is neutral gray (127, 127, 127), centered image is white
-        self.assertEqual(padded.getpixel((128, 4)), (127, 127, 127))
-        self.assertEqual(padded.getpixel((128, 128)), (255, 255, 255))
-
-        raw = "Here is the vector:\n<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='50' height='50'/></svg>\nDone."
-        svg = run_unlimited_svg.extract_valid_svg(raw)
-        self.assertTrue(svg.startswith("<svg"))
-        self.assertTrue(svg.endswith("</svg>"))
-
-        with self.assertRaises(RuntimeError):
-            run_unlimited_svg.extract_valid_svg("<svg><rect/>")
-
-    def test_addon_catalog_inventory_maintenance_and_tab_shape(self):
-        self.assertIn("unlimited-svg", addons.ADDON_NAMES)
-        self.assertIn("unlimited-svg", maintenance._known_addon_dirs())
-        pkg = model_catalog.get("addon:unlimited-svg")
-        self.assertIsNotNone(pkg)
-        self.assertEqual(pkg.category, "Toolkit")
-        inv_keys = {item.key for item in inventory.items()}
-        self.assertIn("engine_unlimited_svg", inv_keys)
-        self.assertIn("unlimited_svg_models", inv_keys)
-
-        with gr.Blocks() as demo:
-            unlimited_svg_tab.build_unlimited_svg_tab()
-        accordions = [b for b in demo.blocks.values() if isinstance(b, gr.Accordion)]
-        self.assertEqual(accordions, [])
-        by_id = {getattr(b, "elem_id", None): b for b in demo.blocks.values()}
-        for expected_id in ("svg-install", "svg-source", "svg-preset", "svg-temperature", "svg-max-tokens", "svg-run", "svg-preview", "svg-file", "svg-code"):
-            self.assertIn(expected_id, by_id)
-
-    def test_convert_to_svg_writes_prefixed_svg_and_sandboxed_preview(self):
-        img = Image.new("RGB", (64, 64), (20, 40, 200))
-        sample_svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#1428c8"/></svg>'
-
-        def _fake_run(cmd, log, env=None):
-            out_svg = Path(cmd[cmd.index("--output") + 1])
-            out_svg.write_text(sample_svg, encoding="utf-8")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            src = root / "floor_plan.png"
-            img.save(src)
-            out_dir = root / "outputs"
-            tmp_dir = root / "tmp"
-            with patch.object(svg_artifacts, "ready", return_value=True), \
-                 patch.object(settings, "OUTPUT_DIR", out_dir), \
-                 patch.object(settings, "TMP_DIR", tmp_dir), \
-                 patch.object(settings, "ensure_dirs", lambda: (out_dir.mkdir(parents=True, exist_ok=True), tmp_dir.mkdir(parents=True, exist_ok=True))), \
-                 patch.object(svg_engine.JOB, "run", side_effect=_fake_run):
-                updates = list(unlimited_svg_tab.run_unlimited_svg_stream(str(src), 0.0, 20000))
-            final = updates[-1]
-            status_text, html_preview, file_path, code, _log = final
-            self.assertIn("Completed.", status_text)
-            self.assertIn("data:image/svg+xml;base64,", html_preview)
-            self.assertTrue(Path(file_path).is_file())
-            self.assertTrue(Path(file_path).name.startswith("floor_plan_svg_"))
-            self.assertEqual(code, sample_svg)
 
 
 if __name__ == "__main__":

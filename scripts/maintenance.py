@@ -741,7 +741,7 @@ def clean_obsolete_artifacts(root: Path | None = None) -> int:
 
 def _expected_model_dirs() -> set[str]:
     """Model directories used by the current generation and tool catalog."""
-    from atelier import addons, fastwan, h3_video, kandinsky_sr, registry, settings, taesd
+    from atelier import addons, h3_video, kandinsky_sr, ltx_video, registry, settings, taesd
     prefs = settings.load_prefs()
     repos: set[str] = set()
     for m in registry.load_base_models(prefs):
@@ -753,13 +753,14 @@ def _expected_model_dirs() -> set[str]:
         if isinstance(entry, dict) and entry.get("repo"):
             repos.add(entry["repo"])
     repos.update(spec.repo for spec in taesd.SPECS.values())
-    # Native sd.cpp Kandinsky ImageSR 2.0 GGUF Q8_0 weights.
+    # Native sd.cpp Kandinsky ImageSR 2.0 GGUF Q8_0 & Flash 2B weights.
     repos.add(kandinsky_sr.GGUF_REPO)
     repos.add(kandinsky_sr.FLASH_REPO)
     repos.add(kandinsky_sr.FLASH_GGUF_REPO)
     repos.add(kandinsky_sr.TAEF1_REPO)
-    # FastWan 2.2 5B FullAttn weights (shared UMT5 Q8 + Wan 2.2 VAE).
-    repos.update(w.repo for w in fastwan.WEIGHTS.values())
+    # LTX-2.5 22B Video + Audio (100% ungated Unsloth GGUF + Rootport Gemma 4 12B).
+    repos.add(ltx_video.UNSLOTH_REPO)
+    repos.add(ltx_video.ENCODER_REPO)
     # MiniMax H3 Video & HyperFlow Flash weights + learned 3D upscaler.
     for table in (h3_video.DIFFUSION_VARIANTS, h3_video.ENCODER_VARIANTS,
                   h3_video.VIDEO_VAE_VARIANTS, h3_video.HIRES_UPSCALER_VARIANTS,

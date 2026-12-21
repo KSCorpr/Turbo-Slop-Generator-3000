@@ -153,13 +153,6 @@ def items(prefs: dict | None = None) -> list[Item]:
     out.append(Item("pbr_models", "PBR Maps AI weights (~4.31 GB · Marigold IID + Normals)", "Models",
                     [addons.root("pbr") / "models"],
                     note="FP16 Albedo/Roughness/Metallic + Normals weights (shared VAE & text encoder)."))
-    out.append(Item("engine_unlimited_svg", "Unlimited-SVG runtime", "Engines",
-                    [addons.root("unlimited-svg") / part for part in
-                     (".venv", "installed.json", "constraints.txt")],
-                    note="Reinstallable: Models or Tools & 3D → Image to SVG."))
-    out.append(Item("unlimited_svg_models", "Unlimited-SVG weights (~6.68 GB · Baidu MIT)", "Models",
-                    [addons.root("unlimited-svg") / "models"],
-                    note="DeepEncoder 2048px + 0.5B-active MoE image-to-SVG model (MIT license)."))
     out.append(Item("engine_comfyui_backend", "ComfyUI backend runtime (+ ComfyUI-GGUF)", "Engines",
                     [addons.root("comfyui-backend") / part for part in
                      (".venv", "source", "installed.json", "constraints.txt")],
@@ -200,11 +193,6 @@ def items(prefs: dict | None = None) -> list[Item]:
                              "them removes them all. Downloadable again: "
                              "Model catalog.")
 
-    from . import fastwan
-    for key, weight in fastwan.WEIGHTS.items():
-        out.append(Item("fastwan_" + key, "FastWan · " + weight.filename.split("/")[-1],
-                        "Models", [weight.path()],
-                        note="Shared by Q6 and Q8." if key in ("t5xxl", "vae") else "FastWan 2.2 video weights."))
     # --- Autres modèles ----------------------------------------------------
     for spec in taesd.SPECS.values():
         out.append(Item("taesd_"+spec.key, "TAESD / "+spec.name, "Models", [spec.path().parent],
@@ -241,6 +229,9 @@ def items(prefs: dict | None = None) -> list[Item]:
         ("idol_vae", "Idol FLUX.2-dev VAE", settings.model_repo_dir("black-forest-labs/FLUX.2-dev") / "vae"),
         ("ltx_gguf", "LTX 2.5 diffusion", settings.model_repo_dir("vantagewithai/LTX-2.5-GGUF")),
         ("ltx_components", "LTX 2.5 encoder and VAE", settings.model_repo_dir("Lightricks/LTX-2.5")),
+        ("fastwan_gguf", "FastWan 2.2 5B diffusion", settings.model_repo_dir("Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF")),
+        ("fastwan_t5", "FastWan 2.2 UMT5 encoder", settings.model_repo_dir("city96/umt5-xxl-encoder-gguf")),
+        ("fastwan_vae", "FastWan 2.2 Wan VAE", settings.model_repo_dir("Comfy-Org/Wan-2.2")),
         ("flux3", "Flux.3 diffusion", settings.model_repo_dir("akhaliq/flux-3-image-klein-sd-gguf")),
         ("zimage", "Z-Image diffusion", settings.model_repo_dir("leejet/Z-Image-Turbo-GGUF")),
         ("zimage_native", "Z-Image native weights / VAE", settings.model_repo_dir("Comfy-Org/z_image_turbo")),
@@ -257,7 +248,8 @@ def items(prefs: dict | None = None) -> list[Item]:
         ("image-splats", "Image splats (TripoSplat runtime)"),
         ("enhance", "Prompt improver"), ("face", "Face restoration"),
         ("clip", "CLIP layer naming"), ("qwen-layered", "Qwen-Image-Layered"),
-        ("svg", "SVG tracing / LayerTracer"), ("hivg", "HiVG"), ("omnisvg", "OmniSVG"))]
+        ("svg", "SVG tracing / LayerTracer"), ("hivg", "HiVG"), ("omnisvg", "OmniSVG"),
+        ("unlimited-svg", "Unlimited-SVG runtime & weights"))]
     for key, label, path in retired:
         if path.exists():
             out.append(Item("retired_" + key, label + " — removed", "Removed features", [path],

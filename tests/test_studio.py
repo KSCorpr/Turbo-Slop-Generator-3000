@@ -230,15 +230,19 @@ class StudioWiringTests(unittest.TestCase):
         children = next(block for block in toolkit.children if isinstance(block, gr.Tabs))
         self.assertEqual([tab.id for tab in children.children],
                          ["describe", "depth", "bg", "sam"])
-        seed_model = next(b for b in self.demo.blocks.values()
-                          if isinstance(b, gr.Dropdown) and b.label == "Restoration model")
-        self.assertEqual(seed_model.value, "3b-w4a8")
+        tools_tab = next(tab for tab in tabs if tab.id == "tools")
+        tool_nav = next(block for block in tools_tab.children if isinstance(block, gr.Tabs))
+        self.assertEqual(
+            [tab.id for tab in tool_nav.children if isinstance(tab, gr.Tab)],
+            ["toolkit", "pbr", "png-style", "minimax-h3-video", "ltx-2.5-video", "threed", "kandinsky-sr"],
+        )
 
     def test_removed_features_have_no_tabs_controls_callbacks_or_catalog_entries(self):
         from atelier import model_catalog
         tabs = {b.id for b in self.demo.blocks.values() if isinstance(b, gr.Tab)}
         self.assertTrue({"flux3-klein", "z-image-turbo", "multiview", "svg", "layers", "face",
-                         "adetailer", "creative", "ltx25"}.isdisjoint(tabs))
+                         "adetailer", "creative", "ltx25", "vintage-restore", "saul-bass-poster",
+                         "unlimited-svg", "seedvr2", "fastwan-video"}.isdisjoint(tabs))
         self.assertEqual({m.id for m in registry.load_base_models({})},
                          {"flux2-klein-9b", "qwen-image-2.1-turbo", "moss-image-sft", "moss-image-kromoss",
                           "moss-image-juggernaut-turbo", "fibo2-dev", "fibo2-edit-turbo",
@@ -291,18 +295,14 @@ class StudioWiringTests(unittest.TestCase):
     def test_every_inference_entry_uses_the_same_gpu_slot(self):
         names = {"do_generate", "run", "do_png_style", "do_h3_video",
                  "install_h3_video", "do_ltx_video", "install_ltx_video",
-                 "do_fastwan", "install_fastwan",
                  "run_upscale", "install_ksr", "install_ksr_flash",
                  "generate_pbr_stream", "_install_ai",
-                 "run_unlimited_svg_stream", "install_unlimited_svg",
-                 "run_saul_bass_poster",
                  "install_comfyui", "start_comfyui",
                  "do_generate3d", "do_depth", "do_bg", "install_bg_variant",
-                 "do_describe", "_do_bench", "_on_click", "run_seed",
-                 "install_seed",
+                 "do_describe", "_do_bench", "_on_click",
                  "install_sam2", "handler", "deleter", "install_catalog_package", "consolidate_catalog_weights"}
         found = [fn for fn in self.demo.fns.values() if getattr(fn.fn, "__name__", "") in names]
-        self.assertGreaterEqual(len(found), 25)
+        self.assertGreaterEqual(len(found), 22)
         for fn in found:
             self.assertEqual(fn.concurrency_id, widgets.GPU_QUEUE["concurrency_id"], fn.name)
             self.assertEqual(fn.concurrency_limit, 1, fn.name)
