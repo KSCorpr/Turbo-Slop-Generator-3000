@@ -71,7 +71,8 @@ def _installer_block(title: str, note: str, stream_fn, installed: bool):
 
 
 def build_toolkit_tab(tab_id="toolkit", pending_toolkit=None, tabs=None,
-                      parent_tabs=None, prompt_boxes=None, generation_tabs=None):
+                      parent_tabs=None, prompt_boxes=None, generation_tabs=None,
+                      model_tab_groups=None):
     """`parent_tabs` : le groupe « 🧰 Outils » qui contient cet onglet.
 
     Depuis le regroupement des onglets, atteindre un outil demande DEUX
@@ -205,10 +206,16 @@ def build_toolkit_tab(tab_id="toolkit", pending_toolkit=None, tabs=None,
                     if box is None or tabs is None:
                         button.visible = False
                         return
+                    parent_group = (model_tab_groups or {}).get(model_id)
 
                     def _go(text):
                         if not (text or "").strip():
                             raise gr.Error(t("Read an image first."))
+                        if generation_tabs is not None and parent_group is not None:
+                            parent_tab_id, _ = parent_group
+                            return (text.strip(), gr.Tabs(selected="create"),
+                                    gr.Tabs(selected=parent_tab_id),
+                                    gr.Tabs(selected=model_id))
                         if generation_tabs is not None:
                             return (text.strip(), gr.Tabs(selected="create"),
                                     gr.Tabs(selected=model_id))
@@ -217,6 +224,8 @@ def build_toolkit_tab(tab_id="toolkit", pending_toolkit=None, tabs=None,
                     targets = [box, tabs]
                     if generation_tabs is not None:
                         targets.append(generation_tabs)
+                        if parent_group is not None:
+                            targets.append(parent_group[1])
                     button.click(_go, inputs=[p_out], outputs=targets,
                                  queue=False, show_progress="hidden")
 

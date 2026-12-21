@@ -7,7 +7,7 @@ from .. import history
 from . import widgets
 
 
-def build_history_tab(tabs, generation_tabs, prompt_boxes):
+def build_history_tab(tabs, generation_tabs, prompt_boxes, model_tab_groups=None):
     with gr.Tab("Gallery", id="history") as tab:
         gr.Markdown("### Your creations\nImages stay in **outputs/**. Browse, download the original, or reuse a prompt.")
         with gr.Row():
@@ -78,11 +78,22 @@ def build_history_tab(tabs, generation_tabs, prompt_boxes):
 
         gallery.select(select, inputs=[names], outputs=[selected, image, original, prompt, metadata, model])
 
+        sub_tabs_list = []
+        for _, sub_tabs in (model_tab_groups or {}).values():
+            if sub_tabs not in sub_tabs_list:
+                sub_tabs_list.append(sub_tabs)
+
         def send_prompt(text, target):
             if not (text or "").strip() or target not in prompt_boxes:
                 raise gr.Error("Select an image with a saved prompt, then choose a model.")
-            return [gr.Tabs(selected="create"), gr.Tabs(selected=target)] + [
+            group = (model_tab_groups or {}).get(target)
+            gen_selected = group[0] if group is not None else target
+            sub_updates = [
+                gr.Tabs(selected=target) if (group is not None and group[1] is sub) else gr.update()
+                for sub in sub_tabs_list
+            ]
+            return [gr.Tabs(selected="create"), gr.Tabs(selected=gen_selected), *sub_updates] + [
                 text if key == target else gr.update() for key in prompt_boxes]
 
         reuse.click(send_prompt, inputs=[prompt, model],
-                    outputs=[tabs, generation_tabs, *prompt_boxes.values()], queue=False)
+                    outputs=[tabs, generation_tabs, *sub_tabs_list, *prompt_boxes.values()], queue=False)

@@ -366,7 +366,7 @@ class ObsoleteCleanupTests(unittest.TestCase):
             self.assertEqual(list(sh_idx.keys()), ["a" * 64])
             self.assertEqual(list(sh_idx["a" * 64].keys()), [str(live_weight)])
 
-    def test_report_obsolete_files_handles_replaced_toolkit_kromoss_and_partials(self):
+    def test_report_obsolete_files_handles_replaced_toolkit_and_partials(self):
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -384,13 +384,7 @@ class ObsoleteCleanupTests(unittest.TestCase):
             (depth / "model" / "model.safetensors").write_bytes(b"da3")
             (depth / "model" / "preprocessor_config.json").write_text("{}", encoding="utf-8")
 
-            # 3. Legacy Kromoss LoRA WITHOUT OPD-priming -> must NOT be flagged
-            k_lora = root / "loras" / "kromoss-dmd2"
-            k_lora.mkdir(parents=True)
-            old_lora = k_lora / "8-steps-dmd2-lora.safetensors"
-            old_lora.write_bytes(b"oldlora")
-
-            # 4. Incomplete download + HF metadata (metadata must survive!)
+            # 3. Incomplete download + HF metadata (metadata must survive!)
             hf_dl = root / "models" / "some__repo" / ".cache" / "huggingface" / "download"
             hf_dl.mkdir(parents=True)
             inc = hf_dl / "blob.incomplete"
@@ -405,22 +399,13 @@ class ObsoleteCleanupTests(unittest.TestCase):
             self.assertIn(bg, paths)
             self.assertIn(depth / "model" / "preprocessor_config.json", paths)
             self.assertNotIn(depth / "model" / "model.safetensors", paths)
-            self.assertNotIn(old_lora, paths)
             self.assertIn(inc, paths)
             self.assertIn(part, paths)
             self.assertNotIn(meta, paths)
 
-            # Once OPD-priming LoRA is installed, the legacy LoRA becomes reclaimable.
-            new_lora = k_lora / "experimental" / "opd-priming-8-steps-dmd2-lora_cfg-static.safetensors"
-            new_lora.parent.mkdir(parents=True)
-            new_lora.write_bytes(b"newlora")
-            items = M._collect_obsolete_files(root=root)
-            self.assertIn(old_lora, {p for p, _ in items})
-
             # Dry-run measures without deleting
             reclaimable = M.report_obsolete_files(purge=False, root=root)
             self.assertGreater(reclaimable, 0)
-            self.assertTrue(old_lora.is_file())
             self.assertTrue(inc.is_file())
 
             # Purge deletes only obsolete items and keeps live weights + HF metadata
@@ -428,8 +413,6 @@ class ObsoleteCleanupTests(unittest.TestCase):
             self.assertFalse(bg.exists())
             self.assertFalse((depth / "model" / "preprocessor_config.json").exists())
             self.assertTrue((depth / "model" / "model.safetensors").is_file())
-            self.assertFalse(old_lora.exists())
-            self.assertTrue(new_lora.is_file())
             self.assertFalse(inc.exists())
             self.assertFalse(part.exists())
             self.assertTrue(meta.is_file())

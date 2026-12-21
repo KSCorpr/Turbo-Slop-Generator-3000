@@ -182,13 +182,14 @@ def main():
                 model_tabs = {
                     "flux2-klein-9b": "Flux.2 Klein",
                     "qwen-image-2.1-turbo": "Qwen Image 2.1 Turbo", "moss-image-sft": "MOSS-Image SFT",
-                    "moss-image-kromoss": "Kromoss", "moss-image-juggernaut-turbo": "Juggernaut Moss Turbo",
                     "minimax-h3-image": "MiniMax H3 Image",
                     "fibo2-dev": "Fibo 2.0 Dev", "fibo2-edit-turbo": "Fibo 2.0 Edit Turbo",
                     "krea2-turbo": "Krea 2 Turbo", "krea2-realism": "Krea 2 Realism",
                 }
                 preset_checks = 0
                 for model in registry.load_base_models({}):
+                    if model.id in ("krea2-turbo", "krea2-realism"):
+                        page.get_by_role("tab", name="Krea 2", exact=True).click()
                     page.get_by_role("tab", name=model_tabs[model.id], exact=True).click()
                     picker = page.locator(f'[id="{model.id}-sampling-preset"] input')
                     note = page.locator(f'[id="{model.id}-sampling-preset"]')

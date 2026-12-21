@@ -238,6 +238,11 @@ def items(prefs: dict | None = None) -> list[Item]:
         ("zimage_encoder", "Z-Image text encoder", settings.model_repo_dir("unsloth/Qwen3-4B-Instruct-2507-GGUF")),
         ("taef1", "Z-Image tiny autoencoder", settings.model_repo_dir("madebyollin/taef1")),
         ("triposplat", "TripoSplat weights and encoders", settings.model_repo_dir("VAST-AI/TripoSplat")),
+        ("ideogram46_gguf", "Ideogram 4.6 Dev GGUF weights", settings.model_repo_dir("leejet/Ideogram-4.6-dev-GGUF")),
+        ("ideogram46_comfy", "Ideogram 4.6 Dev INT8 weights", settings.model_repo_dir("ideogram-ai/Ideogram-4.6-dev-Comfy")),
+        ("kromoss", "Kromoss weights & small VAE", settings.model_repo_dir("lodestones/Kromoss")),
+        ("kromoss_dmd2", "Kromoss DMD2 8-step LoRA", settings.LORA_DIR / "kromoss-dmd2"),
+        ("juggernaut_moss", "Juggernaut Moss Turbo weights", settings.model_repo_dir("Kandoo/Juggernaut-Moss-Turbo-Beta")),
         ("adetailer", "ADetailer detectors", settings.MODELS_DIR / "adetailer"),
     ] + [(name, label, settings.ROOT / "tools_repo" / name) for name, label in (
         ("upscale", "SDXL creative upscale (including custom checkpoints)"),

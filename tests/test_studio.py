@@ -236,18 +236,36 @@ class StudioWiringTests(unittest.TestCase):
             [tab.id for tab in tool_nav.children if isinstance(tab, gr.Tab)],
             ["toolkit", "pbr", "png-style", "minimax-h3-video", "ltx-2.5-video", "threed", "kandinsky-sr"],
         )
+        model_nav = next(b for b in self.demo.blocks.values() if b.elem_id == "model-nav")
+        self.assertEqual(
+            [tab.id for tab in model_nav.children if isinstance(tab, gr.Tab)],
+            ["flux2-klein-9b", "qwen-image-2.1-turbo", "minimax-h3-image", "moss-image-sft", "krea2"],
+        )
+        krea2_nav = next(b for b in self.demo.blocks.values() if b.elem_id == "krea2-nav")
+        self.assertEqual(
+            [tab.id for tab in krea2_nav.children if isinstance(tab, gr.Tab)],
+            ["krea2-turbo", "krea2-realism"],
+        )
+        send_fn = next(fn for fn in self.demo.fns.values() if getattr(fn.fn, "__name__", "") == "send_prompt")
+        res = send_fn.fn("portrait", "krea2-realism")
+        self.assertEqual(res[0].selected, "create")
+        self.assertEqual(res[1].selected, "krea2")
+        self.assertEqual(res[2].selected, "krea2-realism")
 
     def test_removed_features_have_no_tabs_controls_callbacks_or_catalog_entries(self):
         from atelier import model_catalog
         tabs = {b.id for b in self.demo.blocks.values() if isinstance(b, gr.Tab)}
         self.assertTrue({"flux3-klein", "z-image-turbo", "multiview", "svg", "layers", "face",
                          "adetailer", "creative", "ltx25", "vintage-restore", "saul-bass-poster",
-                         "unlimited-svg", "seedvr2", "fastwan-video"}.isdisjoint(tabs))
+                         "unlimited-svg", "seedvr2", "fastwan-video",
+                         "ideogram-4.6-dev", "moss-image-kromoss", "moss-image-juggernaut-turbo"}.isdisjoint(tabs))
         self.assertEqual({m.id for m in registry.load_base_models({})},
-                         {"flux2-klein-9b", "qwen-image-2.1-turbo", "moss-image-sft", "moss-image-kromoss",
-                          "moss-image-juggernaut-turbo", "fibo2-dev", "fibo2-edit-turbo",
-                          "krea2-turbo", "krea2-realism", "minimax-h3-image", "ideogram-4.6-dev"})
-        for package in ("image:flux3-klein", "image:z-image-turbo", "tool:enhance", "tool:face",
+                         {"flux2-klein-9b", "qwen-image-2.1-turbo", "moss-image-sft",
+                          "fibo2-dev", "fibo2-edit-turbo",
+                          "krea2-turbo", "krea2-realism", "minimax-h3-image"})
+        for package in ("image:flux3-klein", "image:z-image-turbo", "image:ideogram-4.6-dev",
+                        "image:moss-image-kromoss", "image:moss-image-juggernaut-turbo", "kromoss:dmd2",
+                        "tool:enhance", "tool:face",
                         "tool:upscale", "tool:adetailer", "tool:clip", "addon:qwen-layered",
                         "addon:svg", "addon:hivg", "addon:omnisvg", "taesd:taef1",
                         "splat:idol", "splat:idol-turbo", "video:ltx"):

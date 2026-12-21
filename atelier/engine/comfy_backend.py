@@ -36,7 +36,6 @@ _MANAGED_URL: str | None = None
 _CLIP_TYPE_BY_FAMILY: dict[str, str] = {
     "minimax_h3_image": "minimax",
     "moss_image": "moss_image",
-    "moss_image_turbo": "moss_image",
     "qwen21": "qwen_image",
     "fibo2": "fibo2",
     "fibo2_turbo": "fibo2",
@@ -698,7 +697,7 @@ def build_workflow(
                 rep_id = add("RepeatLatentBatch", {"samples": latent_ref, "amount": int(batch_count)})
                 latent_ref = [rep_id, 0]
             denoise = max(0.01, min(1.0, float(strength)))
-        elif fam in ("flux2", "moss_image", "moss_image_turbo"):
+        elif fam in ("flux2", "moss_image"):
             lat_id = add("EmptyFlux2LatentImage", {
                 "width": int(width), "height": int(height), "batch_size": int(batch_count),
             })

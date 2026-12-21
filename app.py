@@ -315,6 +315,7 @@ def build_app() -> gr.Blocks:
         # programmatique ne déclenche pas `Tabs.select`.
         prompt_boxes: dict = {}
         model_links: dict = {}
+        model_tab_groups: dict = {}
         with gr.Tabs(elem_id="studio-nav") as tabs:
             with gr.Tab("Images", id="create"):
                 with gr.Tabs(elem_id="model-nav") as generation_tabs:
@@ -322,17 +323,23 @@ def build_app() -> gr.Blocks:
                         ("flux2-klein-9b", "Flux.2 Klein"),
                         ("qwen-image-2.1-turbo", "Qwen Image 2.1 Turbo"),
                         ("minimax-h3-image", "MiniMax H3 Image"),
-                        ("ideogram-4.6-dev", "Ideogram 4.6 Dev"),
                         ("moss-image-sft", "MOSS-Image SFT"),
-                        ("moss-image-kromoss", "Kromoss"),
-                        ("moss-image-juggernaut-turbo", "Juggernaut Moss Turbo"),
-                        ("krea2-turbo", "Krea 2 Turbo"),
-                        ("krea2-realism", "Krea 2 Realism"),
                     ):
                         prompt_boxes[model_id] = build_generative_tab(
                             model_id, label, pending_toolkit=pending_toolkit, tabs=tabs,
                             pending_3d=pending_3d,
                             model_links=model_links)
+                    with gr.Tab("Krea 2", id="krea2"):
+                        with gr.Tabs(elem_id="krea2-nav") as krea2_tabs:
+                            for model_id, label in (
+                                ("krea2-turbo", "Krea 2 Turbo"),
+                                ("krea2-realism", "Krea 2 Realism"),
+                            ):
+                                model_tab_groups[model_id] = ("krea2", krea2_tabs)
+                                prompt_boxes[model_id] = build_generative_tab(
+                                    model_id, label, pending_toolkit=pending_toolkit, tabs=tabs,
+                                    pending_3d=pending_3d,
+                                    model_links=model_links)
 
             # « Outils » : tout ce qui part d'une image existante. Les envois
             # « depuis la génération » visent l'onglet racine ; chaque sous-onglet
@@ -342,7 +349,8 @@ def build_app() -> gr.Blocks:
                     build_toolkit_tab(pending_toolkit=pending_toolkit,
                                       tabs=tabs, parent_tabs=tool_tabs,
                                       prompt_boxes=prompt_boxes,
-                                      generation_tabs=generation_tabs)
+                                      generation_tabs=generation_tabs,
+                                      model_tab_groups=model_tab_groups)
                     build_pbr_tab()
                     build_png_style_tab()
                     build_h3_video_tab()
@@ -352,7 +360,8 @@ def build_app() -> gr.Blocks:
                     build_kandinsky_sr_tab()
 
             build_history_tab(tabs=tabs, generation_tabs=generation_tabs,
-                              prompt_boxes=prompt_boxes)
+                              prompt_boxes=prompt_boxes,
+                              model_tab_groups=model_tab_groups)
             build_library_tab(tabs, model_links)
 
             with gr.Tab("System", id="system"):

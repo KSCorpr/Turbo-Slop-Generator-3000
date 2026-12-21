@@ -150,14 +150,14 @@ class ComfyBackendTests(unittest.TestCase):
         self.assertEqual(classes["KSampler"]["sampler_name"], "lcm")
         self.assertIn("VAEDecodeTiled", classes)
 
-        # 2) Juggernaut Moss Turbo with LoRA + euler_a -> euler_ancestral
-        jmoss = registry.get_base_model("moss-image-juggernaut-turbo", {})
+        # 2) MOSS-Image SFT with LoRA + euler_a -> euler_ancestral
+        moss = registry.get_base_model("moss-image-sft", {})
         wf_jm = comfy_backend.build_workflow(
-            model=jmoss, diffusion_name="juggernaut_moss_turbo_v1_int8_convrot.safetensors", diffusion_is_gguf=False,
+            model=moss, diffusion_name="moss_image_sft_int8_convrot.safetensors", diffusion_is_gguf=False,
             encoder_name="Qwen3.5-9B-Q4_K_M.gguf", encoder_is_gguf=True,
-            vae_name="flux2-vae_small.safetensors", loras=[("style.safetensors", 0.8)],
-            prompt="Cinematic shot", negative="", width=1344, height=1792,
-            steps=6, cfg_scale=1.0, sampler="euler_a", schedule="simple", seed=7, batch_count=1,
+            vae_name="flux2-vae.safetensors", loras=[("style.safetensors", 0.8)],
+            prompt="Cinematic shot", negative="", width=1024, height=1024,
+            steps=8, cfg_scale=1.0, sampler="euler_a", schedule="simple", seed=7, batch_count=1,
             uploaded_refs=[], uploaded_init=None, strength=0.6, vae_tiling=False,
         )
         classes_jm = {n["class_type"]: n["inputs"] for n in wf_jm.values()}
@@ -549,6 +549,64 @@ class ComfyBackendTests(unittest.TestCase):
         self.assertNotIn("VAEDecodeTiled", types)
         yml = yaml.safe_load(comfy_backend.extra_model_paths_file().read_text(encoding="utf-8"))
         self.assertIn("pixel_heads", yml["turbo_slop_generator"])
+
+    def test_comfyui_strata_ring_splices_for_safetensors_and_skips_gguf(self):
+        self.assertEqual(len(addons.COMFYUI_STRATARING_COMMIT), 40)
+        krea = registry.get_base_model("krea2-realism", {})
+        graph_sft = comfy_backend.build_workflow(
+            model=krea,
+            diffusion_name="Krea2Realism_V1_INT8_ConvRot.safetensors",
+            diffusion_is_gguf=False,
+            encoder_name="Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+            encoder_is_gguf=True,
+            vae_name="wan_2.1_vae.safetensors",
+            loras=[],
+            prompt="portrait",
+            negative="",
+            width=1024,
+            height=1024,
+            steps=6,
+            cfg_scale=1.0,
+            sampler="euler",
+            schedule="simple",
+            seed=42,
+            batch_count=1,
+            uploaded_refs=[],
+            uploaded_init=None,
+            strength=0.75,
+            use_strata_ring=True,
+        )
+        strata_nodes = [(nid, node) for nid, node in graph_sft.items() if node["class_type"] == "StrataRingOffload"]
+        self.assertEqual(len(strata_nodes), 1)
+        strata_id, strata_node = strata_nodes[0]
+        self.assertEqual(strata_node["inputs"]["vram_cache_mode"], "auto_hybrid")
+        sampler_node = next(n for n in graph_sft.values() if n["class_type"] == "KSampler")
+        self.assertEqual(sampler_node["inputs"]["model"], [strata_id, 0])
+
+        graph_gguf = comfy_backend.build_workflow(
+            model=krea,
+            diffusion_name="model-Q4_K_M.gguf",
+            diffusion_is_gguf=True,
+            encoder_name="Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+            encoder_is_gguf=True,
+            vae_name="wan_2.1_vae.safetensors",
+            loras=[],
+            prompt="portrait",
+            negative="",
+            width=1024,
+            height=1024,
+            steps=6,
+            cfg_scale=1.0,
+            sampler="euler",
+            schedule="simple",
+            seed=42,
+            batch_count=1,
+            uploaded_refs=[],
+            uploaded_init=None,
+            strength=0.75,
+            use_strata_ring=True,
+        )
+        self.assertFalse(any(node["class_type"] == "StrataRingOffload" for node in graph_gguf.values()))
 
 
 if __name__ == "__main__":

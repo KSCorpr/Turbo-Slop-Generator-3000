@@ -12,7 +12,6 @@ from . import (
     h3_image_pdmd,
     krea_distill,
     krea_realism_v2,
-    kromoss,
     ltx_video,
     model_store,
     moss_dmd,
@@ -67,16 +66,13 @@ def packages(prefs=None):
     return images + tiny + [Package("moss:dmd", "MOSS SFT · DMD 8-step adapter", "Image generation",
                             "Optional 1.19 GB LoRA for MOSS-Image SFT. Select DMD fast (8 steps) in Images after downloading. "
                             "Reuses the installed image model, encoder and VAE; no second base checkpoint."),
-                           Package("kromoss:dmd2", "Kromoss · DMD2 8-step adapter", "Image generation",
-                                   "Optional 1.19 GB LoRA from lodestones/Kromoss. Select DMD2 fast (8 steps) "
-                                   "in Images → Kromoss. Strength 1, applied at runtime. Apache-2.0, public weights."),
                            Package("krea:distill", "Krea 2 Turbo · 4-step distillation LoRA", "Image generation",
                                    "Optional 438 MB adapter by lvladikov (checkpoint 133000). Reuses Krea 2 Turbo weights. "
-                                   "After installation, select 4 steps + distillation LoRA in Images → Krea 2 Turbo. "
+                                   "After installation, select 4 steps + distillation LoRA in Images → Krea 2 → Krea 2 Turbo. "
                                    "Krea 2 Community License."),
                            Package("krea:realism-v2", "Krea 2 Turbo · Realism V2 LoRA", "Image generation",
                                    "Optional 1.56 GB realism LoRA by RudySen (Krea2-realism-V2). Reuses Krea 2 Turbo weights. "
-                                   "After installation, select Realism V2 LoRA (8 steps) in Images → Krea 2 Turbo."),
+                                   "After installation, select Realism V2 LoRA (8 steps) in Images → Krea 2 → Krea 2 Turbo."),
                            Package("h3-image:fidelity", "MiniMax H3 Image · Reference Fidelity LoRA", "Image generation",
                                    "Optional 149 MB image-editing LoRA by banyenbkk (Epoch 10 recommended). Preserves faces, "
                                    "clothing, accessories and colors across pose/scene edits. Select Reference Fidelity LoRA "
@@ -155,8 +151,6 @@ def ready(key, variant=None):
         return registry.model_is_ready(registry.get_base_model(key[6:],settings.load_prefs()))
     if key == "moss:dmd":
         return moss_dmd.ready()
-    if key == "kromoss:dmd2":
-        return kromoss.ready()
     if key == "krea:distill":
         return krea_distill.ready()
     if key == "krea:realism-v2":
@@ -246,8 +240,6 @@ def install(key, variant=None, log=print):
     with JOB.session(), transfers.cancel_scope(JOB.check):
         if key == "moss:dmd":
             moss_dmd.install(log)
-        elif key == "kromoss:dmd2":
-            kromoss.install(log)
         elif key == "krea:distill":
             krea_distill.install(log)
         elif key == "krea:realism-v2":

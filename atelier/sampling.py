@@ -307,7 +307,7 @@ SCHEDULES: dict[str, tuple] = {
 # Familles documentées. Le repli sur « flux2 » vaut pour un modèle inconnu :
 # mieux vaut les verdicts d'un distillé à peu de pas — les plus restrictifs —
 # que pas de verdict du tout.
-FAMILIES = ("flux2", "krea2", "krea2_realism", "qwen21", "moss_image", "moss_image_turbo", "fibo2", "fibo2_turbo", "minimax_h3_image", "ideogram4_6")
+FAMILIES = ("flux2", "krea2", "krea2_realism", "qwen21", "moss_image", "fibo2", "fibo2_turbo", "minimax_h3_image")
 
 
 def _family(model_family: str) -> str:
@@ -325,16 +325,6 @@ def level(kind: str, key: str, model_family: str) -> str:
         if (kind, key) == ("schedule", "auto"):
             return OK
         return entry[4].get("krea2", OK)
-    if model_family == "moss_image_turbo":
-        if (kind, key) in (("sampler", "euler_a"), ("schedule", "simple")):
-            return BEST
-        if (kind, key) == ("schedule", "karras"):
-            return BAD
-        if key in ("lcm", "tcd", "euler_cfg_pp", "euler_a_cfg_pp"):
-            return BAD
-        if (kind, key) == ("sampler", "dpm++2m"):
-            return MEH
-        return OK
     if model_family in {"moss_image", "fibo2", "fibo2_turbo"}:
         if (kind, key) in (("sampler", "euler"), ("schedule", "auto")):
             return BEST
@@ -345,12 +335,6 @@ def level(kind: str, key: str, model_family: str) -> str:
         if (kind, key) in (("sampler", "lcm"), ("schedule", "auto"), ("schedule", "simple"), ("schedule", "discrete")):
             return BEST
         if key == "tcd" or (kind == "schedule" and key == "lcm"):
-            return BAD
-        return OK
-    if model_family == "ideogram4_6":
-        if (kind, key) in (("sampler", "euler"), ("schedule", "auto"), ("schedule", "logit_normal")):
-            return BEST
-        if key in ("lcm", "tcd", "euler_cfg_pp", "euler_a_cfg_pp"):
             return BAD
         return OK
     if model_family == "qwen21":
@@ -442,16 +426,8 @@ def rationale(model_family: str) -> str:
                 "Both use the shared **Flux.2 VAE and Qwen3-VL 4B encoder**; reference "
                 "editing also requires its vision projector. Other samplers are experimental "
                 "here: no measured quality advantage is claimed. Requires sd.cpp build **985+**.")
-    if fam == "moss_image_turbo":
-        return ("**Juggernaut Moss Turbo (Beta)** is Kandoo's Juggernaut Moss V1 with its "
-                "DMD2 Turbo LoRA already baked in. The author recommends **Euler Ancestral + "
-                "Simple, 6 steps (7 for complex scenes) and CFG 1.0**, around **1.5–2.4 MP** "
-                "(e.g. **1344 × 1792** or **1536 × 1536**). Leave flow shift at **0 (auto)** "
-                "so sd.cpp applies MOSS's native shift of **5**. Avoid **Karras** (blurry) and "
-                "**DPM++ 2M** with normal/beta (burnt). Negative prompts have no effect at CFG 1. "
-                "Shares MOSS's Qwen3.5-9B encoder, external tokenizer and FLUX.2 small decoder VAE.")
     if fam == "moss_image":
-        return ("**MOSS SFT / Kromoss** use **Euler, 50 steps and CFG 3**. "
+        return ("**MOSS-Image SFT** uses **Euler, 50 steps and CFG 3**. "
                 "Keep the scheduler on **Auto** and flow shift at **0 (auto)**: "
                 "sd.cpp applies the native shift of **5** and skips layer "
                 "**22** in the negative CFG branch. This preset is not "
@@ -459,8 +435,7 @@ def rationale(model_family: str) -> str:
                 "negative prompts can affect the result. Its Qwen3.5-9B "
                 "encoder requires the external tokenizer. **DMD fast (8 steps)** "
                 "instead uses **CFG 1**, Euler/Auto and the separately downloaded "
-                "variant's adapter, applied at runtime without merging: "
-                "**SFT DMD at 0.7** or **Kromoss DMD2 at 1**. "
+                "SFT DMD adapter, applied at runtime without merging at strength **0.7**. "
                 "Choose that preset to activate it; lowering Steps alone does "
                 "not load the adapter. Negative prompts have no effect at CFG 1.")
     if fam == "krea2_realism":
@@ -482,13 +457,6 @@ def rationale(model_family: str) -> str:
                 "targets below 4 MP generate on a 4 MP canvas and Lanczos-downscale "
                 "automatically. Use **Q4_K_M+**, **P-H3**, or **INT8** text encoders "
                 "(avoid Q2_K_M) and detailed English prompts.")
-    if fam == "ideogram4_6":
-        return ("**Ideogram 4.6 Dev** defaults to **Euler, 12 steps and CFG 1.0** with "
-                "sd.cpp's resolution-aware **logit-normal** scheduler (selected automatically "
-                "on **Auto**). Uses one conditional prediction per step; negative prompts have "
-                "no effect at CFG 1. Accepts natural-language prompts and structured JSON captions "
-                "directly, plus single- or multi-reference image editing (`--ref-image`). "
-                "Shares **Qwen3-VL-8B** and the **FLUX.2 VAE**. Requires **sd.cpp build 1217+**.")
     if fam == "qwen21":
         return ("**Qwen Image 2.1 Turbo** uses **Euler, CFG 1.0 and 8 steps**. "
                 "Its fixed sampling sigmas come from the official Turbo checkpoint "
@@ -510,9 +478,6 @@ def preset_description(preset: dict) -> str:
                 " Compare with the baseline at the same seed and resolution; "
                 "no measured quality gain is claimed.")
     if preset.get("moss_dmd"):
-        if preset.get("kromoss_dmd2"):
-            return ("DMD2 fast: install the Kromoss adapter in Models. Applied automatically "
-                    "at strength 1. Euler / Auto, 8 steps, CFG 1.")
         return ("DMD fast: requires the MOSS SFT adapter, applied automatically "
                 "at strength 0.7. Euler / Auto, 8 steps, CFG 1.")
     if preset.get("krea_distill"):
@@ -537,11 +502,6 @@ def describe(kind: str, key: str, model_family: str) -> str:
         return ("**LCM** — Re-noising consistency sampler; the default for MiniMax H3 Image.\n\n"
                 "✅ Cleans up grainy and crunchy skin, hair and fine textures at 6–12 steps.\n\n"
                 "❌ Stochastic re-noising can slightly soften micro-detail compared to Euler.\n\n"
-                "⭐ **Recommended** for this model.")
-    if model_family == "moss_image_turbo" and kind == "sampler" and key == "euler_a":
-        return ("**Euler Ancestral** — Author-recommended sampler for Juggernaut Moss Turbo.\n\n"
-                "✅ Best speed/quality balance at 6–7 steps with the Simple scheduler and CFG 1.0.\n\n"
-                "❌ Stochastic noise injection varies slightly across backends and settings.\n\n"
                 "⭐ **Recommended** for this model.")
     if model_family == "minimax_h3_image" and kind == "schedule" and key == "auto":
         return ("**Official PDD schedule** — passes `--sigmas minimax-h3-image` at 6 steps, "

@@ -106,19 +106,6 @@ def _ratios_for(family: str) -> dict[str, tuple[int, int]]:
             "Square 1:1 — 1024×1024 (1 MP, auto 4 MP → Lanczos)": (1024, 1024),
             _CUSTOM_LABEL: (0, 0),
         }
-    if family == "moss_image_turbo":
-        return {
-            "Portrait 3:4 — 1344×1792 (2.4 MP · default)": (1344, 1792),
-            "Landscape 4:3 — 1792×1344 (2.4 MP)": (1792, 1344),
-            "Square 1:1 — 1536×1536 (2.4 MP)": (1536, 1536),
-            "Wide 16:9 — 1920×1088 (2.1 MP)": (1920, 1088),
-            "Vertical 9:16 — 1088×1920 (2.1 MP)": (1088, 1920),
-            "Landscape 3:2 — 1728×1152 (2.0 MP)": (1728, 1152),
-            "Portrait 2:3 — 1152×1728 (2.0 MP)": (1152, 1728),
-            "Square 1:1 — 1024×1024 (1 MP)": (1024, 1024),
-            "Square 1:1 — 2048×2048 (4 MP)": (2048, 2048),
-            _CUSTOM_LABEL: (0, 0),
-        }
     if family == "krea2_realism":
         return {"Portrait 9:14 — 1152×1792 (2 MP)": (1152, 1792),
                 "Landscape 14:9 — 1792×1152 (2 MP)": (1792, 1152),
@@ -142,16 +129,6 @@ def _mp_presets_for(family: str) -> list[tuple[str, float]]:
             ("12 MP", 12.0),
             ("16 MP · best", 16.0),
             ("20 MP", 20.0),
-            ("Custom", 0.0),
-        ]
-    if family == "moss_image_turbo":
-        return [
-            ("1 MP", 1.0),
-            ("2 MP", 2.0),
-            ("2.4 MP · default", 2.3),
-            ("4 MP", 4.0),
-            ("8 MP", 8.0),
-            ("16 MP", 16.0),
             ("Custom", 0.0),
         ]
     if family == "krea2_realism":
@@ -656,7 +633,7 @@ def build_generative_tab(model_id: str, title: str,
                     else:
                         min_4mp_canvas = None
 
-                    if family.startswith("fibo2") or family in {"krea2_realism", "moss_image", "moss_image_turbo", "qwen21", "minimax_h3_image", "ideogram4_6"}:
+                    if family.startswith("fibo2") or family in {"krea2_realism", "moss_image", "qwen21", "minimax_h3_image"}:
                         if family.startswith("fibo2"):
                             gr.Markdown(
                                 "Fibo accepts plain instructions and layout JSON. Refer to inputs as "
@@ -668,12 +645,6 @@ def build_generative_tab(model_id: str, title: str,
                         elif family == "qwen21":
                             gr.Markdown("For transparency, ask for an RGBA image with an alpha channel. "
                                         "Image editing uses the vision projector downloaded with the model.")
-                        elif family == "ideogram4_6":
-                            gr.Markdown(
-                                "Ideogram 4.6 Dev defaults to **Euler, 12 steps, CFG 1** with the "
-                                "resolution-aware **logit-normal** scheduler. Supports both natural-language "
-                                "prompts and structured JSON captions, plus single- or multi-reference editing. "
-                                "Reuses Qwen3-VL-8B and FLUX.2 VAE. Requires **sd.cpp build 1217+**.")
                         elif family == "minimax_h3_image":
                             gr.Markdown(
                                 "MiniMax H3 Image defaults to **LCM, 6 steps, CFG 1** and works best "
@@ -681,18 +652,10 @@ def build_generative_tab(model_id: str, title: str,
                                 "up to **6272×2688**). Targets under 4 MP generate on a 4 MP canvas "
                                 "and Lanczos-downscale unless disabled above. Use detailed English "
                                 "prompts and **Q4_K_M+** / **P-H3** / **INT8** text encoders (avoid `Q2_K_M`).")
-                        elif family == "moss_image_turbo":
-                            gr.Markdown(
-                                "Juggernaut Moss Turbo has its DMD2 Turbo LoRA baked in: **6 steps** "
-                                "(**7** for complex scenes), **CFG 1**, **Euler Ancestral / Simple**, "
-                                "around **1.5–2.4 MP** (**1344×1792** default). Also accepts MOSS layout "
-                                "JSON in the prompt.")
                         else:
                             gr.Markdown("MOSS accepts layout JSON in the prompt. Box coordinates are "
                                         "relative to the canvas center. Match the output dimensions to the layout. "
-                                        "For eight steps, install the " +
-                                        ("Kromoss DMD2 adapter" if model_id == "moss-image-kromoss" else "MOSS SFT DMD adapter") +
-                                        " from Models.")
+                                        "For eight steps, install the MOSS SFT DMD adapter from Models.")
 
 
                 # (« Générer » / « Annuler » sont en haut, sous le prompt.)
@@ -991,7 +954,7 @@ def build_generative_tab(model_id: str, title: str,
 
             full_prompt = prompt or ""
             is_moss = family.startswith("moss_image")
-            layout_prompt = (is_moss or family.startswith("fibo2") or family == "ideogram4_6") and full_prompt.lstrip().startswith("{")
+            layout_prompt = (is_moss or family.startswith("fibo2")) and full_prompt.lstrip().startswith("{")
             if layout_prompt:
                 try:
                     layout = json.loads(full_prompt)

@@ -18,6 +18,8 @@ RETIRED_REPOS = {
     "black-forest-labs/FLUX.2-dev", "vantagewithai/LTX-2.5-GGUF", "Lightricks/LTX-2.5",
     "Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF", "city96/umt5-xxl-encoder-gguf", "Comfy-Org/Wan-2.2",
     "VAST-AI/TripoSplat",
+    "leejet/Ideogram-4.6-dev-GGUF", "ideogram-ai/Ideogram-4.6-dev-Comfy",
+    "lodestones/Kromoss", "Kandoo/Juggernaut-Moss-Turbo-Beta",
 }
 
 
@@ -73,9 +75,9 @@ def _roots():
     for spec in tools.BG_VARIANTS.values():
         entries.append((base / "bg" / spec["subdir"], spec["repo"], spec["revision"]))
     entries += [(base / "sam2/model", addons.SAM2_REPO, addons.SAM2_REVISION)]
-    from . import h3_image_fidelity, h3_image_pdmd, kromoss, moss_dmd, krea_distill, krea_realism_v2, taesd
+    from . import h3_image_fidelity, h3_image_pdmd, moss_dmd, krea_distill, krea_realism_v2, taesd
     return entries + [(adapter.path().parent, adapter.REPO, adapter.REVISION)
-                      for adapter in (moss_dmd, kromoss, krea_distill, krea_realism_v2, h3_image_fidelity, h3_image_pdmd)] + [
+                      for adapter in (moss_dmd, krea_distill, krea_realism_v2, h3_image_fidelity, h3_image_pdmd)] + [
         (spec.path().parent, spec.repo, spec.revision) for spec in taesd.SPECS.values()]
 
 

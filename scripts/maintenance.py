@@ -230,6 +230,14 @@ REMOVED_FEATURES = [
          "scripts/tools/run_steppe.py",
      ],
      "dirs": []},
+    {"name": "Retired image models (Ideogram 4.6 Dev, Kromoss, Juggernaut Moss Turbo)",
+     "files": [
+         "atelier/kromoss.py",
+         "tests/test_ideogram46.py",
+         "tests/test_kromoss.py",
+         "tests/test_juggernaut_moss_turbo.py",
+     ],
+     "dirs": []},
 ]
 
 # Dossiers de données à NE JAMAIS toucher.
@@ -835,24 +843,7 @@ def _collect_obsolete_files(root: Path | None = None) -> list[tuple[Path, str]]:
             add(depth_model / "preprocessor_config.json",
                 "leftover Depth Anything V2 config (replaced by Depth Anything 3)")
 
-    # 3. Superseded Kromoss weights — ONLY when the newer OPD-priming replacement is already present
-    kromoss_lora_dir = lora_dir / "kromoss-dmd2"
-    new_kromoss_lora = kromoss_lora_dir / "experimental" / "opd-priming-8-steps-dmd2-lora_cfg-static.safetensors"
-    old_kromoss_lora = kromoss_lora_dir / "8-steps-dmd2-lora.safetensors"
-    if new_kromoss_lora.is_file() and new_kromoss_lora.stat().st_size > 0 and old_kromoss_lora.is_file():
-        add(old_kromoss_lora, "superseded Kromoss DMD2 LoRA (OPD-priming already installed)")
-
-    kromoss_diff = models_dir / "lodestones__Kromoss" / "diffusion_models"
-    for old_name, new_name in (
-        ("kromoss_int8_convrot.safetensors", "kromoss_int8_convrot_OPD-priming.safetensors"),
-        ("kromoss_bf16.safetensors", "kromoss_bf16_OPD-priming.safetensors"),
-    ):
-        old_p = kromoss_diff / old_name
-        new_p = kromoss_diff / new_name
-        if new_p.is_file() and new_p.stat().st_size > 0 and old_p.is_file():
-            add(old_p, f"superseded Kromoss checkpoint ({new_name} already installed)")
-
-    # 4. Aborted / incomplete downloads (*.part, *.incomplete, .*.shared)
+    # 3. Aborted / incomplete downloads (*.part, *.incomplete, .*.shared)
     #    Note: keep .metadata/.lock inside .cache/huggingface/download/ (used by model_updates).
     skip_walk = {".venv", ".git", "source", "comfy", "__pycache__", "python", "offload"}
     for scan_root in (models_dir, tools_dir, lora_dir):

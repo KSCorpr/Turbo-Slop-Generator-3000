@@ -13,7 +13,6 @@ from .. import hardware, registry, settings, system_profile, taesd, sage_attenti
 from .. import (
     h3_image_fidelity as h3_fidelity_adapter,
     h3_image_pdmd as h3_pdmd_adapter,
-    kromoss,
     krea_distill as krea_adapter,
     krea_realism_v2 as krea_rv2_adapter,
 )
@@ -376,7 +375,7 @@ def _write_prompt_sidecars(paths: list[Path], req: "GenRequest",
         seed = base_seed + i if (base_seed is not None and base_seed >= 0) \
             else base_seed
         saved_prompt = req.prompt or ""
-        dmd_adapter = kromoss if model.id == "moss-image-kromoss" else moss_adapter
+        dmd_adapter = moss_adapter
         is_moss_dmd = model.family == "moss_image" and dmd_adapter.strip_tag(saved_prompt) != saved_prompt
         if is_moss_dmd:
             saved_prompt = dmd_adapter.strip_tag(saved_prompt)
@@ -571,10 +570,10 @@ def generate(
     if not use_comfy:
         _check_engine_build(model)
         _check_tokenizer_engine(model, sd_cli)
-    dmd_adapter = kromoss if model.id == "moss-image-kromoss" else moss_adapter
+    dmd_adapter = moss_adapter
     if moss_dmd:
-        if model.id not in {"moss-image-sft", "moss-image-kromoss"}:
-            raise sdcpp.EngineError("The DMD adapter is only for MOSS-Image SFT or Kromoss.")
+        if model.id != "moss-image-sft":
+            raise sdcpp.EngineError("The DMD adapter is only for MOSS-Image SFT.")
         if (steps != 8 or cfg_scale != 1 or sampler not in (None, "", "euler")
                 or schedule not in (None, "", "auto", "discrete") or flow_shift not in (0, 5)):
             raise sdcpp.EngineError("Use DMD fast: 8 steps, CFG 1, Euler, Auto scheduler and flow shift 0 (auto) or 5.")
