@@ -193,3 +193,64 @@ class SageAttentionTests(unittest.TestCase):
             self.assertIn('INT8', msg)
             self.assertTrue(settings.load_prefs()['int8_attention'])
             self.assertFalse(settings.load_prefs()['sage_attention'])
+
+    def test_segmented_compute_and_master_1293_and_sage_versions(self):
+        # SageAttention version recommendation by SM architecture (PR #2663).
+        ada = hardware.Gpu(3, 'RTX 4090', 24, 'ada', True, '8.9')
+        hopper = hardware.Gpu(4, 'H100', 80, 'hopper', True, '9.0')
+        blackwell = hardware.Gpu(5, 'RTX 5090', 32, 'blackwell', True, '12.0')
+        self.assertEqual(sage.recommended_sage_version(RTX), 'sage1')
+        self.assertEqual(sage.recommended_sage_version(ada), 'sage2++')
+        self.assertEqual(sage.recommended_sage_version(hopper), 'sage2')
+        self.assertEqual(sage.recommended_sage_version(blackwell), 'sage3')
+        self.assertIsNone(sage.recommended_sage_version(TURING))
+        self.assertIsNone(sage.recommended_sage_version(PASCAL))
+        self.assertIn('sage1', sage.availability(self.cli, RTX.index)[1])
+
+        # segmented_compute_arg validation (normalizes unknown pref values safely to '').
+        self.assertEqual(sdcpp.segmented_compute_arg(''), '')
+        self.assertEqual(sdcpp.segmented_compute_arg('auto'), 'auto')
+        self.assertEqual(sdcpp.segmented_compute_arg('on'), 'on')
+        self.assertEqual(sdcpp.segmented_compute_arg('off'), 'off')
+        self.assertEqual(sdcpp.segmented_compute_arg('invalid'), '')
+
+        # master-1293+: --disable-segmented-compute was replaced by --segmented-compute;
+        # --split-mode must remain suppressed and --segmented-compute forwarded cleanly.
+        opts_1293 = (OPTIONS | {'--segmented-compute', '--split-mode', '--attn-type', '--script'})
+        with patch.object(sdcpp, 'supported_options', return_value=opts_1293):
+            req = sdcpp.GenRequest(
+                gpu_index=RTX.index,
+                segmented_compute='on',
+                attn_type='sage1',
+                flags={'diffusion_fa': True},
+            )
+            args = sdcpp.memory_args(self.cli, req)
+            self.assertIn('--segmented-compute', args)
+            self.assertEqual(args[args.index('--segmented-compute') + 1], 'on')
+            self.assertNotIn('--split-mode', args)
+            self.assertIn('--attn-type', args)
+            self.assertEqual(args[args.index('--attn-type') + 1], 'diffusion=sage1')
+
+            dgl_cmd = sdcpp.build_dgl_cmd(
+                self.cli, self.root / 'test.dgl', auto_fit=True, max_vram='8', segmented_compute='off'
+            )
+            self.assertIn('--segmented-compute', dgl_cmd)
+            self.assertEqual(dgl_cmd[dgl_cmd.index('--segmented-compute') + 1], 'off')
+
+        # engine_build_number parses master-<N>-<sha> cleanly.
+        self.manifest.write_text('{"tag":"master-1294-7f53c88","archive":"sd-bin-win-cuda12-x64.zip"}')
+        self.assertEqual(sdcpp.engine_build_number(), 1294)
+
+        # Settings UI saves segmented_compute independently without leaving auto mode.
+        settings.save_prefs({'system_mode': 'auto', 'auto_gpu_index': RTX.index, 'gpu_index': RTX.index})
+        with gr.Blocks() as demo:
+            settings_tab.build_settings_tab()
+        self.addCleanup(demo.close)
+        dd = next(b for b in demo.blocks.values() if getattr(b, 'elem_id', '') == 'settings-segmented-compute')
+        self.assertEqual(dd.value, '')
+        apply_sc = next(f.fn for f in demo.fns.values() if f.name == 'apply_segmented_compute')
+        msg = apply_sc('on')
+        self.assertIn('on', msg['value'])
+        self.assertEqual(settings.load_prefs()['segmented_compute'], 'on')
+        self.assertEqual(settings.load_prefs()['system_mode'], 'auto')
+

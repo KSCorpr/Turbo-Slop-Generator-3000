@@ -52,6 +52,36 @@ FP16_FILES: tuple[str, ...] = (
 DEFAULT_AI_STEPS = 4
 DEFAULT_AI_RESOLUTION = 768
 
+# Comfy Tatami — native sd.cpp DGL PBR material generator (PR #2656, build 1274+).
+# 5 Apache-2.0 LoRAs on Qwen-Image-Edit-2509 (Marigold v2 VAEs + precomputed conditionings,
+# zero text encoder, zero PyTorch venv, native circular wrap padding, float32 .npy height).
+TATAMI_REPO = "Comfy-Org/Comfy-Tatami"
+TATAMI_REVISION = "d80a590524a01086eb7b2dd6af3bdcbc0a3dd085"
+
+TATAMI_BASE_REPO = "QuantStack/Qwen-Image-Edit-2509-GGUF"
+TATAMI_BASE_REVISION = "84a3006979126011422eeeefe0c9485ddf431ef5"
+TATAMI_BASE_FILE = "Qwen-Image-Edit-2509-Q4_K_M.gguf"
+TATAMI_BASE_SIZE = 13_065_746_976
+
+TATAMI_FILES: dict[str, int] = {
+    "embeddings/marigold_v2_albedo_conditioning.safetensors": 2_573_432,
+    "embeddings/marigold_v2_depth_conditioning.safetensors": 2_422_904,
+    "embeddings/marigold_v2_normals_conditioning.safetensors": 2_537_592,
+    "loras/comfy_tatami_ao.safetensors": 1_703_764_632,
+    "loras/comfy_tatami_basecolor.safetensors": 1_703_764_632,
+    "loras/comfy_tatami_height.safetensors": 1_703_764_632,
+    "loras/comfy_tatami_normal.safetensors": 1_703_764_632,
+    "loras/comfy_tatami_roughness.safetensors": 1_703_764_632,
+    "vae/marigold_v2_albedo_vae.safetensors": 253_806_278,
+    "vae/marigold_v2_depth_log_stage2_vae.safetensors": 253_806_278,
+    "vae/marigold_v2_normals_vae.safetensors": 253_806_278,
+}
+
+CATALOG_VARIANTS: tuple[tuple[str, str], ...] = (
+    ("Comfy Tatami · Native sd.cpp PBR (Apache-2.0 · Q4_K_M + 5 LoRAs · zero venv · recommended)", "tatami"),
+    ("Marigold v1 · PyTorch FP16 AI PBR (~4.3 GB)", "marigold"),
+)
+
 
 @dataclass(frozen=True)
 class MaterialPreset:
@@ -163,6 +193,20 @@ def normals_dir() -> Path:
     return models_dir() / "marigold-normals"
 
 
+def tatami_dir() -> Path:
+    from . import settings
+    return settings.model_repo_dir(TATAMI_REPO)
+
+
+def tatami_base_dir() -> Path:
+    from . import settings
+    return settings.model_repo_dir(TATAMI_BASE_REPO)
+
+
+def tatami_base_path() -> Path:
+    return tatami_base_dir() / TATAMI_BASE_FILE
+
+
 def models_ready() -> bool:
     return all(
         (folder / filename).is_file()
@@ -173,6 +217,21 @@ def models_ready() -> bool:
 
 def ready() -> bool:
     return addons.ready("pbr") and models_ready()
+
+
+def tatami_ready() -> bool:
+    base = tatami_base_path()
+    if not (base.is_file() and base.stat().st_size == TATAMI_BASE_SIZE):
+        return False
+    root = tatami_dir()
+    return all(
+        (root / rel).is_file() and (root / rel).stat().st_size == size
+        for rel, size in TATAMI_FILES.items()
+    )
+
+
+def any_ready() -> bool:
+    return tatami_ready() or ready()
 
 
 def download_models(log=print) -> None:
@@ -189,3 +248,45 @@ def download_models(log=print) -> None:
                 revision=revision,
                 local_dir=str(target),
             )
+
+
+def download_tatami(log=print) -> dict[str, Path]:
+    """Download Comfy Tatami (Qwen-Image-Edit-2509 Q4_K_M + 5 LoRAs + 3 Marigold v2 VAEs + 3 embeddings)."""
+    base_dir = tatami_base_dir()
+    base_dir.mkdir(parents=True, exist_ok=True)
+    base_dest = tatami_base_path()
+    if base_dest.is_file() and base_dest.stat().st_size == TATAMI_BASE_SIZE:
+        log(f"Comfy Tatami base model: already installed — {base_dest.name}")
+    else:
+        log(f"Downloading Comfy Tatami base model (~12.2 GiB): {TATAMI_BASE_REPO} / {TATAMI_BASE_FILE}")
+        got = Path(
+            transfers.hf_hub_download(
+                repo_id=TATAMI_BASE_REPO,
+                filename=TATAMI_BASE_FILE,
+                revision=TATAMI_BASE_REVISION,
+                local_dir=str(base_dir),
+            )
+        )
+        if got.stat().st_size != TATAMI_BASE_SIZE:
+            raise RuntimeError("Incomplete Comfy Tatami base file: " + TATAMI_BASE_FILE)
+
+    root = tatami_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    for rel, size in TATAMI_FILES.items():
+        dest = root / rel
+        if dest.is_file() and dest.stat().st_size == size:
+            log(f"Comfy Tatami: already installed — {rel}")
+            continue
+        log(f"Downloading Comfy Tatami asset ({size / 1e6:.1f} MB): {TATAMI_REPO} / {rel}")
+        got = Path(
+            transfers.hf_hub_download(
+                repo_id=TATAMI_REPO,
+                filename=rel,
+                revision=TATAMI_REVISION,
+                local_dir=str(root),
+            )
+        )
+        if got.stat().st_size != size:
+            raise RuntimeError("Incomplete Comfy Tatami file: " + rel)
+    log("Comfy Tatami PBR (native sd.cpp) is ready.")
+    return {"base": base_dest, "tatami_dir": root}

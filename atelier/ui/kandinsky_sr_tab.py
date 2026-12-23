@@ -13,16 +13,18 @@ from .media_tabs import seed_source_preview, stream_task
 def _install_status_text() -> str:
     installed_parts: list[str] = []
     if artifacts.gguf_ready():
-        installed_parts.append("✅ **Native `sd.cpp` 4B GGUF Q8_0** (4.1 GB · 100% VRAM · Turing/Ampere)")
+        installed_parts.append("✅ **Native `sd.cpp` 4B GGUF Q8_0** (4.1 GB · 100% VRAM · Turing/Ampere · 8K)")
+    if artifacts.flash_native_ready():
+        installed_parts.append("✅ **Native `sd.cpp` Flash 2B INT8 ConvRot** (2.1 GB · zero venv · wavelet color)")
     if artifacts.flash_ready():
-        installed_parts.append("✅ **Flash 2B GGUF Q8_0** (2.2 GB · shared latent grid · fastest on RTX 30xx+)")
+        installed_parts.append("✅ Flash 2B PyTorch GGUF Q8_0")
     if artifacts.ready():
         installed_parts.append("✅ Legacy Diffusers 4B BF16")
     if installed_parts:
         return " · ".join(installed_parts)
     return (
-        "Install **Native `sd.cpp` 4B GGUF Q8_0** (4.1 GB · zero venv · best on Turing/8K) "
-        "and/or **Flash 2B GGUF Q8_0** (2.2 GB · ~1.8× faster · shared latent grid · best on RTX 3060+)."
+        "Install **Native `sd.cpp` 4B GGUF Q8_0** (4.1 GB · zero venv · best on 8K) "
+        "and/or **Native `sd.cpp` Flash 2B INT8 ConvRot** (2.1 GB · zero venv · shared latent grid · wavelet color)."
     )
 
 
@@ -113,10 +115,9 @@ def build_kandinsky_sr_tab() -> None:
         gr.Markdown(
             "### Kandinsky ImageSR 2.0 & Flash 2B · one-step diffusion upscaler & ×1 enhancer\n"
             "Prompt-free one-step super-resolution (**×1 Enhance / ×2 / ×4**) with calibrated creativity 0–8 (MIT + Apache-2.0). "
-            "Choose **Native `sd.cpp` 4B GGUF Q8_0 (4.1 GB · 100% VRAM · Turing/Ampere · 8K)** or **Flash 2B GGUF Q8_0 "
-            "(2.2 GB · shared latent grid · ~1.8× faster · wavelet color lock · optional TAEF1 preview · best on RTX 3060+)**. "
-            "Drop one or multiple images (or a local folder): the model loads once and exports PNGs + a ZIP archive. "
-            "Transparency is retained."
+            "Both **Native `sd.cpp` 4B GGUF Q8_0 (4.1 GB · best for 8K)** and **Native `sd.cpp` Flash 2B INT8 ConvRot "
+            "(2.1 GB · shared latent grid · wavelet color lock · build 1281+)** run 100% natively in `sd-cli` with zero Python venv. "
+            "Drop one or multiple images (or a local folder): exports PNGs + a ZIP archive and retains transparency."
         )
         with gr.Row():
             install = gr.Button(
@@ -124,8 +125,13 @@ def build_kandinsky_sr_tab() -> None:
                 size="sm",
                 elem_id="kandinsky-sr-install",
             )
+            install_flash_native = gr.Button(
+                "Install Native Flash 2B (2.1 GB · zero venv)",
+                size="sm",
+                elem_id="kandinsky-sr-install-flash-native",
+            )
             install_flash = gr.Button(
-                "Install Flash 2B GGUF Q8_0 (2.2 GB · RTX 30xx+)",
+                "Install Flash 2B PyTorch (TAEF1 preview)",
                 size="sm",
                 elem_id="kandinsky-sr-install-flash",
             )
@@ -176,9 +182,10 @@ def build_kandinsky_sr_tab() -> None:
                 )
                 backend = gr.Dropdown(
                     [
-                        ("Auto (Native 4B sd.cpp → Flash 2B → Legacy)", "auto"),
-                        ("Flash 2B · GGUF Q8_0 (2.2 GB · shared latent grid · ×1/×2/×4 · fastest on RTX 30xx+)", "flash"),
-                        ("Native sd.cpp · 4B GGUF Q8_0 (4.1 GB · 100% VRAM · ×1/×2/×4 · best on Turing/8K)", "sdcpp"),
+                        ("Auto (Native 4B → Native Flash 2B → PyTorch Flash → Legacy)", "auto"),
+                        ("Native sd.cpp · Flash 2B INT8 ConvRot (2.1 GB · zero venv · wavelet color · ×1/×2/×4)", "flash-sdcpp"),
+                        ("Native sd.cpp · 4B GGUF Q8_0 (4.1 GB · 100% VRAM · ×1/×2/×4 · best for 8K)", "sdcpp"),
+                        ("Flash 2B · PyTorch GGUF Q8_0 (2.2 GB · optional TAEF1 preview · ×1/×2/×4)", "flash"),
                         ("Legacy Diffusers · 4B BF16 (10.4 GB · StrataRing · ×2/×4)", "diffusers"),
                     ],
                     value="auto",
@@ -270,6 +277,12 @@ def build_kandinsky_sr_tab() -> None:
             ):
                 yield state, text, _install_status_text()
 
+        def install_ksr_flash_native():
+            for state, _, text in stream_task(
+                lambda report: model_catalog.install("addon:kandinsky-sr", variant="flash-sdcpp", log=report)
+            ):
+                yield state, text, _install_status_text()
+
         def install_ksr_flash():
             for state, _, text in stream_task(
                 lambda report: model_catalog.install("addon:kandinsky-sr", variant="flash-gguf", log=report)
@@ -282,7 +295,11 @@ def build_kandinsky_sr_tab() -> None:
             if text:
                 for line in reversed(text.splitlines()):
                     stripped = line.strip()
-                    if ("Tile " in stripped and "/" in stripped) or "Flash 2B single-pass" in stripped:
+                    if (
+                        ("Tile " in stripped and "/" in stripped)
+                        or ("Image " in stripped and "/" in stripped)
+                        or "Flash 2B single-pass" in stripped
+                    ):
                         return f"⏳ **{stripped}**"
             return "⏳ **Loading model…**"
 
@@ -326,6 +343,9 @@ def build_kandinsky_sr_tab() -> None:
                     yield _live_status(state, text), None, gr.update(value=[], visible=False), None, text
 
         install.click(install_ksr, outputs=[status, log, installed], **widgets.GPU_QUEUE)
+        install_flash_native.click(
+            install_ksr_flash_native, outputs=[status, log, installed], **widgets.GPU_QUEUE
+        )
         install_flash.click(install_ksr_flash, outputs=[status, log, installed], **widgets.GPU_QUEUE)
         start.click(
             run_upscale,

@@ -83,12 +83,15 @@ def packages(prefs=None):
         Package("addon:sam2","SAM 2.1 small","Toolkit","Click-to-cutout segmentation (~184 MB checkpoint)."),
         Package("addon:kandinsky-sr", "Kandinsky ImageSR 2.0 · 1-step upscaler", "Toolkit",
                 "Prompt-free one-step diffusion upscaler & ×1 enhancer by Kandinsky Lab (MIT + Apache-2.0 FLUX.1 VAE). "
-                "Recommended: Native sd.cpp GGUF Q8_0 (4.1 GB · 100% VRAM on 11–12 GB GPUs · 43.14 dB PSNR · ×1/×2/×4 · no Torch venv). "
-                "Flash 2B GGUF Q8_0 (2.2 GB) and Legacy Diffusers BF16 (10.4 GB) are also available.",
+                "Recommended: Native sd.cpp 4B GGUF Q8_0 (4.1 GB · 100% VRAM · 43.14 dB PSNR · best for 8K) or "
+                "Native sd.cpp Flash 2B INT8 ConvRot (2.1 GB · zero venv · wavelet color lock · fastest, sd.cpp 1281+). "
+                "PyTorch Flash 2B GGUF Q8_0 (2.2 GB) and Legacy Diffusers BF16 (10.4 GB) are also available.",
                 _kandinsky_sr_variants()),
-        Package("addon:pbr", "PBR Maps AI · Marigold IID + Normals", "Toolkit",
-                "Optional AI PBR decomposition (de-lit Albedo, Roughness, Metallic, Normals) via public "
-                "Marigold FP16 pipelines (~4.31 GB deduplicated). Fast analytical PBR works without installing this."),
+        Package("addon:pbr", "PBR Maps AI · Comfy Tatami (Native sd.cpp) & Marigold", "Toolkit",
+                "Recommended: Comfy Tatami PBR (Native sd.cpp DGL, Apache-2.0/CC0, zero PyTorch venv, true seamless "
+                "circular wrap padding, float32 height + AO + all 8 V-Ray maps · Qwen-Image-Edit Q4_K_M + 5 LoRAs + 3 VAEs). "
+                "Legacy Marigold v1 FP16 (~4.31 GB isolated venv) and Fast analytical PBR remain available.",
+                _pbr_variants()),
         Package("addon:comfyui-backend", "ComfyUI backend · local inference server", "Toolkit",
                 "Managed isolated ComfyUI + ComfyUI-GGUF runtime for Settings → Generation backend. "
                 "Keeps models cached in RAM/VRAM between runs and shares Turbo-Slop's models/ folder."),
@@ -119,6 +122,11 @@ def _h3_video_variants():
 def _kandinsky_sr_variants():
     from . import kandinsky_sr
     return kandinsky_sr.CATALOG_VARIANTS
+
+
+def _pbr_variants():
+    from . import pbr
+    return pbr.CATALOG_VARIANTS
 
 
 def get(key):
@@ -175,11 +183,17 @@ def ready(key, variant=None):
             return kandinsky_sr.any_ready()
         if variant == "gguf":
             return kandinsky_sr.gguf_ready()
+        if variant == "flash-sdcpp":
+            return kandinsky_sr.flash_native_ready()
         if variant == "flash-gguf":
             return kandinsky_sr.flash_ready()
         return kandinsky_sr.ready()
     if key == "addon:pbr":
         from . import pbr
+        if raw_variant is None:
+            return pbr.any_ready()
+        if variant == "tatami":
+            return pbr.tatami_ready()
         return pbr.ready()
     if key == "addon:comfyui-backend":
         from .engine import comfy_backend
@@ -235,6 +249,8 @@ def install(key, variant=None, log=print):
         raise ValueError("Choose a toolkit/media package; image weights use their dedicated controls.")
     if key == "addon:kandinsky-sr" and variant is None:
         variant = "gguf"
+    if key == "addon:pbr" and variant is None:
+        variant = "tatami"
     _variant(p,variant)
     command=None
     with JOB.session(), transfers.cancel_scope(JOB.check):
@@ -259,6 +275,12 @@ def install(key, variant=None, log=print):
         elif key == "addon:kandinsky-sr" and variant == "gguf":
             from . import kandinsky_sr
             kandinsky_sr.download_gguf(log=log)
+        elif key == "addon:kandinsky-sr" and variant == "flash-sdcpp":
+            from . import kandinsky_sr
+            kandinsky_sr.download_flash_native(log=log)
+        elif key == "addon:pbr" and variant == "tatami":
+            from . import pbr
+            pbr.download_tatami(log=log)
         elif key.startswith("tool:"):
             name=key[5:]
             if name in {"modern","upscalers"}:

@@ -17,6 +17,7 @@ Supports:
 """
 from __future__ import annotations
 
+import json
 import math
 import sys
 import tempfile
@@ -29,10 +30,14 @@ from typing import Callable
 import numpy as np
 from PIL import Image
 
-from .. import addons, pbr as artifacts, settings
+from .. import addons, hardware, pbr as artifacts, settings
+from . import sdcpp
 from .local_jobs import LocalJob
 
 JOB = LocalJob()
+
+TATAMI_MIN_BUILD = 1274
+TATAMI_MAX_DIM = 1536
 
 MAP_ORDER: tuple[str, ...] = (
     "basecolor",
@@ -56,6 +61,7 @@ class PbrResult:
 
 
 def cancel() -> str:
+    sdcpp.cancel()
     return JOB.cancel()
 
 
@@ -534,43 +540,52 @@ def compute_pbr_maps(
             ai_weight = float(np.clip(0.35 + 0.65 * delight_strength, 0.0, 1.0))
             basecolor = np.clip(ai_weight * basecolor + (1.0 - ai_weight) * delit_src, 0.0, 1.0).astype(np.float32)
 
-        # 2. Displacement, Bump & Normal: Marigold Normals -> detrended cosine-tapered Displacement + native Bump
+        # 2. Displacement, Bump & Normal
         ai_norm_rgb = _resize_float(ai_maps["normals"], (w, h))
         ai_vec = ai_norm_rgb * 2.0 - 1.0
         vlen = np.sqrt(np.sum(ai_vec * ai_vec, axis=-1, keepdims=True) + 1e-8)
         ai_vec = ai_vec / vlen
-        # Marigold normals are OpenGL-oriented (+X right, +Y up, +Z toward viewer).
-        # Attenuate near-perpendicular grazing 3D scene planes (floors/ceilings/jambs, nz < 0.65)
-        # and apply detrended cosine-tapered screened-Poisson integration so neither perspective
-        # ramps nor outer-image borders turn into dark/bright halos.
-        ai_nx, ai_ny, ai_nz = ai_vec[..., 0], ai_vec[..., 1], ai_vec[..., 2]
-        grazing_w = np.clip((ai_nz - 0.55) / 0.25, 0.0, 1.0).astype(np.float32)
-        grazing_w = grazing_w * grazing_w * (3.0 - 2.0 * grazing_w)
-        eff_nx = ai_nx * grazing_w
-        eff_ny = ai_ny * grazing_w
-        macro_height = integrate_normals_to_height(
-            eff_nx,
-            eff_ny,
-            np.maximum(ai_nz, 0.55),
-            seamless=seamless,
-            low_freq_damping=0.65,
-            max_slope=0.85,
-        )
-        # Measure genuine local relief energy after removing any constant global normal tilt,
-        # and gate sub-0.04 Marigold flat-surface diffusion noise so smooth plaster/concrete
-        # textures never blow up into cloudy black/white displacement blobs.
-        nx_ac = eff_nx - float(np.mean(eff_nx))
-        ny_ac = eff_ny - float(np.mean(eff_ny))
-        normal_energy = float(np.sqrt(np.mean(nx_ac * nx_ac + ny_ac * ny_ac)))
-        macro_conf = float(np.clip((normal_energy - 0.04) / 0.12, 0.0, 1.0))
         dp = float(np.clip(detail_preserve, 0.0, 1.0))
-        w_macro = (1.0 - 0.65 * dp) * macro_conf
-        w_ana = 1.0 - w_macro
-        displacement = np.clip(w_macro * macro_height + w_ana * analytical_disp_base, 0.0, 1.0).astype(np.float32)
+
+        if "height" in ai_maps and ai_maps["height"] is not None:
+            # Comfy Tatami provides a dedicated float32 Height map (.npy): zero 8-bit banding
+            # and no Poisson normal-integration drift. Fuse with native micro-detail cleanly.
+            ai_height = np.clip(_resize_float(ai_maps["height"], (w, h)), 0.0, 1.0).astype(np.float32)
+            w_macro = 1.0 - 0.35 * dp
+            displacement = np.clip(w_macro * ai_height + (1.0 - w_macro) * analytical_disp_base, 0.0, 1.0).astype(np.float32)
+        else:
+            # Marigold normals are OpenGL-oriented (+X right, +Y up, +Z toward viewer).
+            # Attenuate near-perpendicular grazing 3D scene planes (floors/ceilings/jambs, nz < 0.65)
+            # and apply detrended cosine-tapered screened-Poisson integration so neither perspective
+            # ramps nor outer-image borders turn into dark/bright halos.
+            ai_nx, ai_ny, ai_nz = ai_vec[..., 0], ai_vec[..., 1], ai_vec[..., 2]
+            grazing_w = np.clip((ai_nz - 0.55) / 0.25, 0.0, 1.0).astype(np.float32)
+            grazing_w = grazing_w * grazing_w * (3.0 - 2.0 * grazing_w)
+            eff_nx = ai_nx * grazing_w
+            eff_ny = ai_ny * grazing_w
+            macro_height = integrate_normals_to_height(
+                eff_nx,
+                eff_ny,
+                np.maximum(ai_nz, 0.55),
+                seamless=seamless,
+                low_freq_damping=0.65,
+                max_slope=0.85,
+            )
+            # Measure genuine local relief energy after removing any constant global normal tilt,
+            # and gate sub-0.04 Marigold flat-surface diffusion noise so smooth plaster/concrete
+            # textures never blow up into cloudy black/white displacement blobs.
+            nx_ac = eff_nx - float(np.mean(eff_nx))
+            ny_ac = eff_ny - float(np.mean(eff_ny))
+            normal_energy = float(np.sqrt(np.mean(nx_ac * nx_ac + ny_ac * ny_ac)))
+            macro_conf = float(np.clip((normal_energy - 0.04) / 0.12, 0.0, 1.0))
+            w_macro = (1.0 - 0.65 * dp) * macro_conf
+            w_ana = 1.0 - w_macro
+            displacement = np.clip(w_macro * macro_height + w_ana * analytical_disp_base, 0.0, 1.0).astype(np.float32)
+
         displacement = _apply_contrast(displacement, height_contrast, pivot=0.5)
         bump = _apply_contrast(analytical_bump_base, height_contrast, pivot=0.5)
 
-        # DirectX (-Y, Green = Down) for V-Ray 3ds Max: flip Y from Marigold's OpenGL (+Y) output.
+        # DirectX (-Y, Green = Down) for V-Ray 3ds Max: flip Y from OpenGL (+Y) AI output.
         slope_gain = float(max(normal_strength, 0.1)) / 1.8
         n_xy = ai_vec[..., :2] * slope_gain
         if not opengl:
@@ -588,9 +603,8 @@ def compute_pbr_maps(
         )
         normal = blend_normals_rnm(macro_norm, detail_norm, detail_weight=dp * 0.65)
 
-        # 3. Roughness & Metalness from Marigold IID
+        # 3. Roughness & Metalness
         ai_rough = _resize_float(ai_maps["roughness"], (w, h))
-        ai_metal = _resize_float(ai_maps["metallic"], (w, h))
         grain_delta = micro_grain - float(np.median(micro_grain))
         roughness_map = np.clip(
             ai_rough + (float(roughness) - 0.65) * 0.75 + dp * 0.14 * grain_delta,
@@ -599,13 +613,32 @@ def compute_pbr_maps(
         ).astype(np.float32)
         roughness_map = _apply_contrast(roughness_map, roughness_contrast, pivot=float(np.mean(roughness_map)))
 
-        # Gate tiny diffusion noise floor (<0.08) to pure 0.0 so dielectrics render cleanly in V-Ray.
-        ai_metal_clean = np.clip((ai_metal - 0.08) / 0.92, 0.0, 1.0).astype(np.float32)
-        if m_target <= 0.01:
-            metalness_map = ai_metal_clean
+        if "metallic" in ai_maps and ai_maps["metallic"] is not None:
+            ai_metal = _resize_float(ai_maps["metallic"], (w, h))
+            # Gate tiny diffusion noise floor (<0.08) to pure 0.0 so dielectrics render cleanly in V-Ray.
+            ai_metal_clean = np.clip((ai_metal - 0.08) / 0.92, 0.0, 1.0).astype(np.float32)
+            if m_target <= 0.01:
+                metalness_map = ai_metal_clean
+            else:
+                metalness_map = np.clip(ai_metal_clean + m_target * (1.0 - ai_metal_clean), 0.0, 1.0).astype(np.float32)
         else:
-            metalness_map = np.clip(ai_metal_clean + m_target * (1.0 - ai_metal_clean), 0.0, 1.0).astype(np.float32)
+            if m_target <= 0.01:
+                metalness_map = np.zeros((h, w), dtype=np.float32)
+            elif m_target >= 0.99:
+                metalness_map = np.clip(0.95 + 0.05 * (1.0 - roughness_map), 0.0, 1.0).astype(np.float32)
+            else:
+                score = 0.55 * (1.0 - roughness_map) + 0.45 * displacement
+                threshold = 1.0 - m_target
+                t = np.clip((score - (threshold - 0.12)) / 0.24, 0.0, 1.0).astype(np.float32)
+                smooth_mask = t * t * (3.0 - 2.0 * t)
+                metalness_map = np.clip(smooth_mask * min(1.0, m_target * 1.18), 0.0, 1.0).astype(np.float32)
+        ao_map = (
+            np.clip(_resize_float(ai_maps["ao"], (w, h)), 0.0, 1.0).astype(np.float32)
+            if ("ao" in ai_maps and ai_maps["ao"] is not None)
+            else None
+        )
     else:
+        ao_map = None
         # Pure analytical full-resolution path
         basecolor = delight_color(src, strength=delight_strength, seamless=seamless)
         displacement = _apply_contrast(analytical_disp_base, height_contrast, pivot=0.5)
@@ -637,6 +670,8 @@ def compute_pbr_maps(
     smoothness = np.clip(1.0 - roughness_map, 0.0, 1.0)
     refl_gain = float(max(reflection_strength, 0.0))
     base_refl = (smoothness ** 1.35) * (0.65 + 0.35 * metalness_map) + 0.28 * metalness_map
+    if ao_map is not None:
+        base_refl = base_refl * (0.75 + 0.25 * ao_map)
     reflection = np.clip(base_refl * refl_gain, 0.0, 1.0).astype(np.float32)
 
     # 5. Specular map (F0 reflectance color: neutral dielectric F0 -> metallic tinted by Base Color)
@@ -656,7 +691,7 @@ def compute_pbr_maps(
         u8 = np.clip(np.rint(arr * 255.0), 0, 255).astype(np.uint8)
         return Image.fromarray(u8, mode="L")
 
-    return {
+    out_maps = {
         "basecolor": _to_rgb_img(basecolor),
         "roughness": _to_gray_img(roughness_map),
         "metalness": _to_gray_img(metalness_map),
@@ -666,6 +701,294 @@ def compute_pbr_maps(
         "reflection": _to_gray_img(reflection),
         "specular": _to_rgb_img(specular),
     }
+    if ao_map is not None:
+        out_maps["ao"] = _to_gray_img(ao_map)
+    return out_maps
+
+
+# --------------------------------------------------------------------------- #
+#  Native sd.cpp Comfy Tatami PBR (PR #2656, zero PyTorch venv)
+# --------------------------------------------------------------------------- #
+def build_tatami_dgl_script(
+    *,
+    model_path: Path,
+    tatami_dir: Path,
+    input_path: Path,
+    out_dir: Path,
+    wrap: int = 128,
+) -> str:
+    """Render an sd.cpp DGL script for Comfy Tatami PBR estimation (5 maps + float32 height)."""
+    q = lambda value: json.dumps(str(value))
+    use_wrap = int(wrap) >= 16
+    if use_wrap:
+        estimate_body = """    shape = tensor::shape(pixels)
+    padded = wrap_axis(wrap_axis(pixels, axis = 0, wrap = wrap), axis = 1, wrap = wrap)
+    source = vae_to_dit_latents(vae, vae_encode(vae, padded, rng = rng, posterior = "mode"))
+    predict = predictor(model, { crossattn = conditioning })
+    stepped = sample(source, tensor::vector([0.5, 0.0]), predict = predict, rng = rng, method = "euler")
+    latent = tensor::add(tensor::mul(stepped, 2.0), tensor::mul(source, -1.0))
+    decoded = vae_decode(vae, dit_to_vae_latents(vae, latent), dtype = "f32")
+    return tensor::crop(decoded, axes = [0, 1], start = [wrap, wrap], size = [shape[0], shape[1]])"""
+    else:
+        estimate_body = """    source = vae_to_dit_latents(vae, vae_encode(vae, pixels, rng = rng, posterior = "mode"))
+    predict = predictor(model, { crossattn = conditioning })
+    stepped = sample(source, tensor::vector([0.5, 0.0]), predict = predict, rng = rng, method = "euler")
+    latent = tensor::add(tensor::mul(stepped, 2.0), tensor::mul(source, -1.0))
+    return vae_decode(vae, dit_to_vae_latents(vae, latent), dtype = "f32")"""
+
+    return f"""# version: 0.0.0
+# Auto-generated Comfy Tatami native sd.cpp PBR script (wrap={int(wrap)})
+
+var {{
+    model_path = {q(model_path)}
+    basecolor_lora_path = {q(tatami_dir / "loras" / "comfy_tatami_basecolor.safetensors")}
+    roughness_lora_path = {q(tatami_dir / "loras" / "comfy_tatami_roughness.safetensors")}
+    ao_lora_path = {q(tatami_dir / "loras" / "comfy_tatami_ao.safetensors")}
+    height_lora_path = {q(tatami_dir / "loras" / "comfy_tatami_height.safetensors")}
+    normal_lora_path = {q(tatami_dir / "loras" / "comfy_tatami_normal.safetensors")}
+    albedo_vae_path = {q(tatami_dir / "vae" / "marigold_v2_albedo_vae.safetensors")}
+    depth_vae_path = {q(tatami_dir / "vae" / "marigold_v2_depth_log_stage2_vae.safetensors")}
+    normals_vae_path = {q(tatami_dir / "vae" / "marigold_v2_normals_vae.safetensors")}
+    albedo_conditioning_path = {q(tatami_dir / "embeddings" / "marigold_v2_albedo_conditioning.safetensors")}
+    depth_conditioning_path = {q(tatami_dir / "embeddings" / "marigold_v2_depth_conditioning.safetensors")}
+    normals_conditioning_path = {q(tatami_dir / "embeddings" / "marigold_v2_normals_conditioning.safetensors")}
+
+    input_path = {q(input_path)}
+    basecolor_path = {q(out_dir / "basecolor.png")}
+    roughness_path = {q(out_dir / "roughness.png")}
+    ao_path = {q(out_dir / "ao.png")}
+    height_path = {q(out_dir / "height.png")}
+    normal_path = {q(out_dir / "normal.png")}
+    height_npy_path = {q(out_dir / "height.npy")}
+
+    wrap = {int(wrap) if use_wrap else 0}
+}}
+
+fn wrap_axis(x, axis, wrap) {{
+    size = tensor::shape(x)[axis]
+    head = tensor::crop(x, axes = [axis], start = [size - wrap], size = [wrap])
+    tail = tensor::crop(x, axes = [axis], start = [0], size = [wrap])
+    return tensor::concat([head, x, tail], axis = axis)
+}}
+
+fn sqrt_step(estimate, index, x) {{
+    return tensor::mul(tensor::add(estimate, tensor::div(x, estimate)), 0.5)
+}}
+
+fn tensor_sqrt(x) {{
+    start = tensor::affine(x, scale = 0.5, offset = 0.5)
+    return fold(tensor::to_list(tensor::arange(0, 16)), start, process = sqrt_step, x = x)
+}}
+
+fn cbrt_step(estimate, index, x) {{
+    square = tensor::mul(estimate, estimate)
+    return tensor::div(tensor::add(tensor::mul(estimate, 2.0), tensor::div(x, square)), 3.0)
+}}
+
+fn linear_to_srgb(x) {{
+    color = tensor::clamp(x, min = 0.0031308, max = 1)
+    root = tensor_sqrt(color)
+    sixth = fold(tensor::to_list(tensor::arange(0, 16)), tensor::affine(root, scale = 0.5, offset = 0.5), process = cbrt_step, x = root)
+    curve = tensor::affine(tensor::mul(tensor_sqrt(root), sixth), scale = 1.055, offset = -0.055)
+    linear = tensor::mul(tensor::clamp(x, min = 0, max = 1), 12.92)
+    return tensor::lerp(linear, curve, weight = tensor::threshold(x, threshold = 0.0031308))
+}}
+
+fn normalize_vectors(encoded) {{
+    vectors = tensor::affine(encoded, scale = 2, offset = -1)
+    squares = tensor::mul(vectors, vectors)
+    total = tensor::add(tensor::add(squares[:, :, 0:1], squares[:, :, 1:2]), squares[:, :, 2:3])
+    length = tensor_sqrt(tensor::clamp(total, min = 0.000001, max = 16))
+    return tensor::affine(tensor::div(vectors, length), scale = 0.5, offset = 0.5)
+}}
+
+fn gray(pixels) {{
+    total = tensor::add(tensor::add(pixels[:, :, 0:1], pixels[:, :, 1:2]), pixels[:, :, 2:3])
+    return tensor::div(total, 3.0)
+}}
+
+fn distance_to_height(distance) {{
+    shape = tensor::shape(distance)
+    extent = [shape[0], shape[1]]
+    highest = tensor::max_pool2d(distance, kernel = extent)
+    lowest = tensor::min_pool2d(distance, kernel = extent)
+    range = tensor::clamp(tensor::add(highest, tensor::mul(lowest, -1.0)), min = 0.000001, max = 1000)
+    return tensor::div(tensor::add(highest, tensor::mul(distance, -1.0)), range)
+}}
+
+fn gray_to_rgb(x) {{
+    return tensor::concat([x, x, x], axis = 2)
+}}
+
+fn to_image(pixels) {{
+    return image::to_u8(tensor::clamp(pixels, min = 0, max = 1))
+}}
+
+fn estimate(pixels, model, vae, conditioning, wrap, rng) {{
+{estimate_body}
+}}
+
+fn main() {{
+    pixels = image::to_f32(image::load(input_path, channels = 3), channels = 3)
+    rng = make_rng("cpu", seed = 0)
+    base = load_dit(model_path, family = "qwen_image", params_backend = "cpu")
+
+    albedo_vae = load_vae(albedo_vae_path, family = "qwen_image")
+    albedo_conditioning = tensor::load(albedo_conditioning_path)
+    basecolor_model = apply_lora(base, load_lora(basecolor_lora_path))
+    basecolor = estimate(pixels, basecolor_model, albedo_vae, albedo_conditioning, wrap, rng)
+    saved_basecolor = image::save(basecolor_path, to_image(linear_to_srgb(basecolor)))
+    roughness_model = apply_lora(base, load_lora(roughness_lora_path))
+    roughness = estimate(pixels, roughness_model, albedo_vae, albedo_conditioning, wrap, rng)
+    saved_roughness = image::save(roughness_path, to_image(gray_to_rgb(gray(roughness))))
+
+    depth_vae = load_vae(depth_vae_path, family = "qwen_image")
+    depth_conditioning = tensor::load(depth_conditioning_path)
+    ao_model = apply_lora(base, load_lora(ao_lora_path))
+    ao = estimate(pixels, ao_model, depth_vae, depth_conditioning, wrap, rng)
+    saved_ao = image::save(ao_path, to_image(gray_to_rgb(gray(ao))))
+    height_model = apply_lora(base, load_lora(height_lora_path))
+    height = distance_to_height(gray(estimate(pixels, height_model, depth_vae, depth_conditioning, wrap, rng)))
+    saved_height = image::save(height_path, to_image(gray_to_rgb(height)))
+    tensor::save(height_npy_path, height)
+
+    normals_vae = load_vae(normals_vae_path, family = "qwen_image")
+    normals_conditioning = tensor::load(normals_conditioning_path)
+    normal_model = apply_lora(base, load_lora(normal_lora_path))
+    normal = estimate(pixels, normal_model, normals_vae, normals_conditioning, wrap, rng)
+    saved_normal = image::save(normal_path, to_image(normalize_vectors(normal)))
+
+    return {{
+        basecolor_path = saved_basecolor,
+        roughness_path = saved_roughness,
+        ao_path = saved_ao,
+        height_path = saved_height,
+        normal_path = saved_normal
+    }}
+}}
+"""
+
+
+def _tatami_working_size(w: int, h: int, max_dim: int = TATAMI_MAX_DIM) -> tuple[int, int]:
+    """Scale into Comfy Tatami's sweet spot (<= max_dim) rounded to multiples of 16."""
+    scale = min(1.0, float(max_dim) / float(max(w, h))) if max(w, h) > 0 else 1.0
+    tw = max(64, int(round((w * scale) / 16.0)) * 16)
+    th = max(64, int(round((h * scale) / 16.0)) * 16)
+    return tw, th
+
+
+def _run_tatami_decomposition(
+    image: Image.Image,
+    *,
+    seamless: bool = False,
+    max_res: int = TATAMI_MAX_DIM,
+    log: Callable[[str], None] = print,
+) -> dict[str, np.ndarray]:
+    if not artifacts.tatami_ready():
+        raise RuntimeError(
+            "Comfy Tatami PBR (native sd.cpp) is not installed yet. "
+            "Click 'Install Comfy Tatami (Native sd.cpp)' or install from Models first."
+        )
+    sd_cli = settings.find_sd_cli()
+    if sd_cli is None:
+        raise sdcpp.EngineError("sd-cli binary not found. Run install.bat / update.bat --engine.")
+    known = sdcpp.supported_options(sd_cli)
+    if "--script" not in known:
+        raise sdcpp.EngineError("Comfy Tatami PBR requires a recent sd.cpp build with DGL (--script). Run update.bat --engine.")
+    build = sdcpp.engine_build_number()
+    if build is not None and build < TATAMI_MIN_BUILD:
+        raise sdcpp.EngineError(
+            f"Comfy Tatami PBR requires sd.cpp build {TATAMI_MIN_BUILD}+ (installed: build {build}). "
+            "Run update.bat --engine."
+        )
+
+    prefs = settings.load_prefs()
+    gpu_index = settings.generation_gpu_index(prefs)
+    sel_gpu = hardware.select_gpu(hardware.detect_gpus(), gpu_index)
+    use_auto_fit = "--auto-fit" in known
+    cap = prefs.get("max_vram") if prefs.get("system_mode") == "manual" else None
+    max_vram = sdcpp.max_vram_arg(cap or "auto", spare_gib=1.0) if "--max-vram" in known else ""
+    max_ram = sdcpp.max_ram_arg(prefs.get("max_ram") or "") if "--max-ram" in known else ""
+    seg_compute = sdcpp.segmented_compute_arg(prefs.get("segmented_compute") or "")
+
+    tw, th = _tatami_working_size(image.size[0], image.size[1], max_dim=max_res)
+    wrap = min(128, max(16, (min(tw, th) // 32) * 16)) if seamless else 0
+    if wrap >= min(tw, th):
+        wrap = max(16, (min(tw, th) // 32) * 16) if seamless else 0
+
+    gpu_label = f"{sel_gpu.name} ({sel_gpu.vram_gb:.0f} GB)" if sel_gpu else "CPU"
+    log(
+        f"Comfy Tatami PBR [native sd.cpp · {gpu_label}]: "
+        f"working at {tw} × {th} px (wrap={wrap} px) — Base Color, Roughness, AO, float32 Height & Normal…"
+    )
+
+    with tempfile.TemporaryDirectory(prefix="pbr-tatami-", dir=str(settings.TMP_DIR)) as tmp:
+        stage = Path(tmp)
+        src_path = stage / "input.png"
+        out_dir = stage / "tatami_out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        work_img = image.convert("RGB")
+        if work_img.size != (tw, th):
+            work_img = work_img.resize((tw, th), Image.Resampling.LANCZOS)
+        work_img.save(src_path, format="PNG")
+
+        script_path = stage / "comfy_tatami.dgl"
+        script_path.write_text(
+            build_tatami_dgl_script(
+                model_path=artifacts.tatami_base_path(),
+                tatami_dir=artifacts.tatami_dir(),
+                input_path=src_path,
+                out_dir=out_dir,
+                wrap=wrap,
+            ),
+            encoding="utf-8",
+        )
+        cmd = sdcpp.build_dgl_cmd(
+            sd_cli,
+            script_path,
+            auto_fit=use_auto_fit,
+            max_vram=max_vram,
+            max_ram=max_ram,
+            segmented_compute=seg_compute,
+        )
+        with JOB.session():
+            try:
+                sdcpp.run(cmd, log=log, gpu_index=gpu_index, all_gpus=False)
+            except sdcpp.VramError:
+                retry_vram = "6" if "--max-vram" in known else ""
+                log("Comfy Tatami PBR hit VRAM pressure — retrying with --max-vram 6 (~7.5 GiB peak).")
+                retry_cmd = sdcpp.build_dgl_cmd(
+                    sd_cli,
+                    script_path,
+                    auto_fit=use_auto_fit,
+                    max_vram=retry_vram,
+                    max_ram=max_ram,
+                    segmented_compute=seg_compute,
+                )
+                if "--disable-prefetch" in known:
+                    retry_cmd.append("--disable-prefetch")
+                sdcpp.run(retry_cmd, log=log, gpu_index=gpu_index, all_gpus=False)
+
+        albedo = np.asarray(Image.open(out_dir / "basecolor.png").convert("RGB"), dtype=np.float32) / 255.0
+        roughness = np.asarray(Image.open(out_dir / "roughness.png").convert("L"), dtype=np.float32) / 255.0
+        ao = np.asarray(Image.open(out_dir / "ao.png").convert("L"), dtype=np.float32) / 255.0
+        normals = np.asarray(Image.open(out_dir / "normal.png").convert("RGB"), dtype=np.float32) / 255.0
+        height_npy = out_dir / "height.npy"
+        if height_npy.is_file():
+            raw_h = np.squeeze(np.load(height_npy)).astype(np.float32)
+            # DGL tensor::save stores [W, H, C] or [H, W]; align to PIL (H, W)
+            if raw_h.ndim == 2 and raw_h.shape == (tw, th) and tw != th:
+                raw_h = raw_h.T
+            height = np.clip(raw_h, 0.0, 1.0).astype(np.float32)
+        else:
+            height = np.asarray(Image.open(out_dir / "height.png").convert("L"), dtype=np.float32) / 255.0
+        return {
+            "albedo": albedo,
+            "roughness": roughness,
+            "ao": ao,
+            "height": height,
+            "normals": normals,
+        }
 
 
 # --------------------------------------------------------------------------- #
@@ -738,7 +1061,7 @@ def generate_pbr(
     name_prefix: str = "texture",
     log: Callable[[str], None] = print,
 ) -> PbrResult:
-    """Run V-Ray PBR extraction, save 8 PNGs, and bundle a ZIP archive."""
+    """Run V-Ray PBR extraction, save 8 PNGs (+ AO for Tatami), and bundle a ZIP archive."""
     if image is None:
         raise ValueError("Load a source texture image first.")
     settings.ensure_dirs()
@@ -757,10 +1080,18 @@ def generate_pbr(
     w, h = pil_img.size
     t0 = time.monotonic()
     ai_maps = None
-    actual_mode = "ai" if str(mode).lower() == "ai" else "analytical"
+    norm_mode = str(mode).lower().strip()
+    actual_mode = norm_mode if norm_mode in ("ai", "tatami") else "analytical"
 
     log(f"V-Ray PBR Maps ({actual_mode}): {w} × {h} px · seamless={seamless} · DirectX (-Y) normals…")
-    if actual_mode == "ai":
+    if actual_mode == "tatami":
+        ai_maps = _run_tatami_decomposition(
+            pil_img,
+            seamless=seamless,
+            log=log,
+        )
+        log("Comfy Tatami decomposition complete. Fusing with native-resolution micro-detail…")
+    elif actual_mode == "ai":
         ai_maps = _run_ai_decomposition(
             pil_img,
             steps=ai_steps,
@@ -789,17 +1120,18 @@ def generate_pbr(
     out_dir = settings.OUTPUT_DIR / f"pbr-{safe_prefix}-{stamp}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    export_keys = list(MAP_ORDER) + (["ao"] if "ao" in maps else [])
     saved: dict[str, Path] = {}
-    for key in MAP_ORDER:
+    for key in export_keys:
         dest = out_dir / f"{safe_prefix}_{key}.png"
         maps[key].save(dest, format="PNG")
         saved[key] = dest
 
     zip_path = out_dir / f"{safe_prefix}_pbr_{stamp}.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for key in MAP_ORDER:
+        for key in export_keys:
             zf.write(saved[key], arcname=saved[key].name)
 
     elapsed = time.monotonic() - t0
-    log(f"Done in {elapsed:.1f}s — saved {len(MAP_ORDER)} V-Ray PBR maps + ZIP pack to {out_dir}.")
+    log(f"Done in {elapsed:.1f}s — saved {len(export_keys)} V-Ray PBR maps + ZIP pack to {out_dir}.")
     return PbrResult(output_dir=out_dir, zip_path=zip_path, paths=saved, mode=actual_mode, size=(w, h))

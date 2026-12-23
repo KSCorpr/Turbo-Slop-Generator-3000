@@ -738,6 +738,135 @@ class KandinskySRTests(unittest.TestCase):
         with zipfile.ZipFile(archive, "r") as zf:
             self.assertEqual(len(zf.namelist()), 5)
 
+    def test_flash_2b_native_sdcpp_catalog_dgl_build_guard_and_batch(self):
+        import re
+        import zipfile
+        from atelier import hardware, model_updates, transfers
+        from atelier.engine import sdcpp
+        from scripts import maintenance
+
+        self.assertIn("flash-sdcpp", [v for _, v in artifacts.CATALOG_VARIANTS])
+        expected_dirs = maintenance._expected_model_dirs()
+        self.assertIn(settings.model_repo_dir(artifacts.FLASH_CONVROT_REPO).name, expected_dirs)
+        entries = {item.key: item for item in inventory.items()}
+        self.assertIn("kandinsky_sr_flash_native", entries)
+        self.assertEqual(entries["kandinsky_sr_flash_native"].paths, [artifacts.flash_native_dir()])
+
+        # Download via catalog installs INT8 ConvRot + shared FLUX VAE; a second run reuses existing VAE.
+        downloaded: list[tuple[str, str]] = []
+
+        def _fake_download(repo_id, filename, revision=None, local_dir=None, **_):
+            downloaded.append((repo_id, filename))
+            dest = Path(local_dir) / filename
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            size = (
+                artifacts.FLASH_CONVROT_SIZE
+                if repo_id == artifacts.FLASH_CONVROT_REPO
+                else artifacts.GGUF_FILES[filename]
+            )
+            with open(dest, "wb") as fh:
+                sparse_truncate(fh, size)
+            return str(dest)
+
+        with patch.object(transfers, "hf_hub_download", side_effect=_fake_download):
+            model_catalog.install("addon:kandinsky-sr", variant="flash-sdcpp", log=lambda _: None)
+
+        self.assertEqual(
+            downloaded,
+            [
+                (artifacts.FLASH_CONVROT_REPO, artifacts.FLASH_CONVROT_FILE),
+                (artifacts.GGUF_REPO, artifacts.GGUF_VAE_FILE),
+            ],
+        )
+        self.assertTrue(artifacts.flash_native_ready())
+        self.assertTrue(model_catalog.ready("addon:kandinsky-sr", "flash-sdcpp"))
+        self.assertTrue(model_catalog.ready("addon:kandinsky-sr"))
+        discovered = {Path(item["path"]) for item in model_updates.discover()}
+        self.assertIn(artifacts.flash_native_dit_path().resolve(), discovered)
+
+        # Build guard rejects sd.cpp < 1281 and allows 1281+.
+        sd_cli = self.root / "sd-cli"
+        help_txt = "--script --auto-fit on|off --max-vram --max-ram --disable-prefetch --segmented-compute"
+        with patch.object(sdcpp, "binary_help", return_value=help_txt), \
+             patch.object(sdcpp, "engine_build_number", return_value=1280):
+            with self.assertRaisesRegex(sdcpp.EngineError, "1281"):
+                kandinsky_sr.resolve_backend("flash-sdcpp", 1, sd_cli)
+            with self.assertRaisesRegex(sdcpp.EngineError, "1281"):
+                kandinsky_sr.resolve_backend("auto", 2, sd_cli)
+
+        with patch.object(sdcpp, "binary_help", return_value=help_txt), \
+             patch.object(sdcpp, "engine_build_number", return_value=1294):
+            self.assertEqual(kandinsky_sr.resolve_backend("flash-sdcpp", 1, sd_cli), "flash-sdcpp")
+            self.assertEqual(kandinsky_sr.resolve_backend("auto", 2, sd_cli), "flash-sdcpp")
+
+        # DGL script matches PR #2678: 496-px pad_indices, tiled VAE, wavelet lowpass, scale=1 direct ref.
+        dgl_x1 = kandinsky_sr.build_sdcpp_flash_dgl_script(
+            dit_path=artifacts.flash_native_dit_path(),
+            vae_path=artifacts.gguf_vae_path(),
+            jobs=[(self.root / "a.png", self.root / "a_out.png")],
+            scale=1,
+            timestep=0.05,
+            overlap=0.25,
+        )
+        self.assertIn("aligned + 496 - math::min(aligned, 496)", dgl_x1)
+        self.assertIn("tiling(tile_size_w = 1024, tile_size_h = 1024, target_overlap = vae_overlap)", dgl_x1)
+        self.assertIn("fold([1, 2, 4, 8, 16], delta, process = lowpass)", dgl_x1)
+        self.assertIn("ref = input", dgl_x1)
+        self.assertNotIn('mode = "bicubic"', dgl_x1)
+
+        # End-to-end single x1 (preserving alpha) + chunked batch x2 with --segmented-compute.
+        ampere = hardware.Gpu(0, "RTX 3060", 12, "ampere", True, "8.6")
+        prefs = settings.load_prefs()
+        prefs["segmented_compute"] = "on"
+        settings.save_prefs(prefs)
+
+        seen_cmds: list[list[str]] = []
+        chunk_sizes: list[int] = []
+
+        def _fake_run(cmd, log=None, gpu_index=None, all_gpus=False):
+            seen_cmds.append(list(cmd))
+            script_p = Path(cmd[cmd.index("--script") + 1])
+            text = script_p.read_text(encoding="utf-8")
+            pairs = re.findall(r'\{input = ("[^"]+"), output = ("[^"]+")\}', text)
+            chunk_sizes.append(len(pairs))
+            factor_m = re.search(r"factor = (\d+)", text)
+            factor = int(factor_m.group(1))
+            for src_raw, dst_raw in pairs:
+                src_p = Path(json.loads(src_raw))
+                dst_p = Path(json.loads(dst_raw))
+                with Image.open(src_p) as im:
+                    w, h = im.size
+                Image.new("RGB", (w * factor, h * factor), (80, 120, 160)).save(dst_p)
+
+        with patch.object(hardware, "detect_gpus", return_value=(ampere,)), \
+             patch.object(settings, "find_sd_cli", return_value=sd_cli), \
+             patch.object(sdcpp, "binary_help", return_value=help_txt), \
+             patch.object(sdcpp, "engine_build_number", return_value=1294), \
+             patch.object(sdcpp, "run", side_effect=_fake_run):
+            out_x1 = kandinsky_sr.upscale(self.source, 1, 4, backend="flash-sdcpp", log=lambda _: None)
+            self.assertTrue(out_x1.is_file())
+            self.assertIn("_kandinsky-sr2-flash-x1-", out_x1.name)
+            with Image.open(out_x1) as im:
+                self.assertEqual((im.size, im.mode), ((128, 96), "RGBA"))
+            self.assertIn("--segmented-compute", seen_cmds[0])
+            self.assertEqual(seen_cmds[0][seen_cmds[0].index("--segmented-compute") + 1], "on")
+
+            batch_imgs = []
+            for i in range(3):
+                p = self.root / f"flash_batch_{i}.png"
+                Image.new("RGB", (64, 48), (20 * i, 50, 100)).save(p)
+                batch_imgs.append(str(p))
+
+            chunk_sizes.clear()
+            with patch.object(kandinsky_sr, "FLASH_SDCPP_MAX_IMAGES_PER_RUN", 2):
+                outputs, archive = kandinsky_sr.upscale_batch(
+                    batch_imgs, 2, 4, backend="flash-sdcpp", log=lambda _: None
+                )
+            self.assertEqual(chunk_sizes, [2, 1])
+            self.assertEqual(len(outputs), 3)
+            with zipfile.ZipFile(archive, "r") as zf:
+                self.assertEqual(len(zf.namelist()), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

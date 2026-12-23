@@ -139,17 +139,23 @@ def items(prefs: dict | None = None) -> list[Item]:
     out.append(Item("kandinsky_sr_models", "Kandinsky ImageSR 2.0 legacy BF16 weights (~10.42 GB)", "Models",
                     [addons.root("kandinsky-sr") / "models"],
                     note="Legacy Diffusers BF16 transformer + FLUX.1-schnell VAE (MIT + Apache-2.0)."))
-    from . import kandinsky_sr as _ksr
+    from . import kandinsky_sr as _ksr, pbr as _pbr
     out.append(Item("kandinsky_sr_gguf", "Kandinsky ImageSR 2.0 · Native GGUF Q8_0 (~4.11 GB)", "Models",
                     [_ksr.gguf_dir()],
                     note="Official GGUF Q8_0 (×1/×2/×4) + FLUX.1-schnell VAE for native sd.cpp (100% VRAM on 11–12 GB)."))
-    out.append(Item("kandinsky_sr_flash", "Kandinsky ImageSR 2.0 Flash 2B · GGUF Q8_0 (~2.2 GB)", "Models",
+    out.append(Item("kandinsky_sr_flash_native", "Kandinsky ImageSR 2.0 Flash 2B · Native INT8 ConvRot (~2.1 GB)", "Models",
+                    [_ksr.flash_native_dir()],
+                    note="Official MIT Flash 2B INT8 ConvRot for native sd.cpp (zero PyTorch venv; reuses shared FLUX VAE)."))
+    out.append(Item("kandinsky_sr_flash", "Kandinsky ImageSR 2.0 Flash 2B · PyTorch GGUF Q8_0 (~2.2 GB)", "Models",
                     [_ksr.flash_gguf_dir(), _ksr.flash_model_dir(), _ksr.taef1_dir()],
                     note="Official MIT Flash 2B GGUF Q8_0 + configs/VAE + optional TAEF1 fast preview VAE."))
-    out.append(Item("engine_pbr", "PBR Maps AI runtime", "Engines",
+    out.append(Item("engine_pbr", "PBR Maps AI runtime (Marigold v1)", "Engines",
                     [addons.root("pbr") / part for part in
                      (".venv", "installed.json", "constraints.txt")],
                     note="Reinstallable: Models or Tools & 3D → PBR Maps."))
+    out.append(Item("pbr_tatami_models", "Comfy Tatami PBR weights (Native sd.cpp · Qwen-Edit Q4_K_M + 5 LoRAs + VAEs)", "Models",
+                    [_pbr.tatami_base_dir(), _pbr.tatami_dir()],
+                    note="Apache-2.0/CC0 native sd.cpp PBR decomposition weights (zero PyTorch venv; ~22.3 GB)."))
     out.append(Item("pbr_models", "PBR Maps AI weights (~4.31 GB · Marigold IID + Normals)", "Models",
                     [addons.root("pbr") / "models"],
                     note="FP16 Albedo/Roughness/Metallic + Normals weights (shared VAE & text encoder)."))

@@ -136,11 +136,16 @@ def discover():
         add(kandinsky_sr.model_dir() / filename, kandinsky_sr.MODEL_REPO, filename, kandinsky_sr.MODEL_REVISION)
     for filename in kandinsky_sr.GGUF_FILES:
         add(kandinsky_sr.gguf_dir() / filename, kandinsky_sr.GGUF_REPO, filename, kandinsky_sr.GGUF_REVISION)
+    add(kandinsky_sr.flash_native_dit_path(), kandinsky_sr.FLASH_CONVROT_REPO,
+        kandinsky_sr.FLASH_CONVROT_FILE, kandinsky_sr.FLASH_CONVROT_REVISION)
     add(kandinsky_sr.flash_gguf_path(), kandinsky_sr.FLASH_GGUF_REPO, kandinsky_sr.FLASH_GGUF_FILE, kandinsky_sr.FLASH_GGUF_REVISION)
     for filename in kandinsky_sr.FLASH_BASE_FILES:
         add(kandinsky_sr.flash_model_dir() / filename, kandinsky_sr.FLASH_REPO, filename, kandinsky_sr.FLASH_REVISION)
     for filename in kandinsky_sr.TAEF1_FILES:
         add(kandinsky_sr.taef1_dir() / filename, kandinsky_sr.TAEF1_REPO, filename, kandinsky_sr.TAEF1_REVISION)
+    add(pbr.tatami_base_path(), pbr.TATAMI_BASE_REPO, pbr.TATAMI_BASE_FILE, pbr.TATAMI_BASE_REVISION)
+    for filename in pbr.TATAMI_FILES:
+        add(pbr.tatami_dir() / filename, pbr.TATAMI_REPO, filename, pbr.TATAMI_REVISION)
     for filename in pbr.FP16_FILES:
         add(pbr.iid_dir() / filename, pbr.IID_REPO, filename, pbr.IID_REVISION)
         add(pbr.normals_dir() / filename, pbr.NORMALS_REPO, filename, pbr.NORMALS_REVISION)

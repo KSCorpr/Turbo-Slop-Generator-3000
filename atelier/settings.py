@@ -95,6 +95,8 @@ DEFAULT_PREFS: dict[str, Any] = {
     "sage_attention": False,
     # CUDA INT8 attention (sd.cpp PR #2547 --attn-type diffusion=int8, Turing SM75+).
     "int8_attention": False,
+    # sd.cpp PR #2683 --segmented-compute auto|on|off (empty = engine default).
+    "segmented_compute": "",
     "auto_optimize": True,      # déduire les flags du matériel
     "quant": None,              # None = recommandé selon VRAM
     "enc_quant": None,          # None = recommandé selon RAM

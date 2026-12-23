@@ -983,6 +983,7 @@ def generate(
         disable_prefetch=disable_prefetch,
         flash_attn_mode=flash_attn_mode,
         linear_type=linear_type,
+        segmented_compute=sdcpp.segmented_compute_arg(prefs.get("segmented_compute") or ""),
     )
     out = sdcpp.unique_output(model.family)
     # For an explicit CPU encoder, move its weights too on the first pass.

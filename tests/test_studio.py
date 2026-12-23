@@ -313,14 +313,14 @@ class StudioWiringTests(unittest.TestCase):
     def test_every_inference_entry_uses_the_same_gpu_slot(self):
         names = {"do_generate", "run", "do_png_style", "do_h3_video",
                  "install_h3_video", "do_ltx_video", "install_ltx_video",
-                 "run_upscale", "install_ksr", "install_ksr_flash",
-                 "generate_pbr_stream", "_install_ai",
+                 "run_upscale", "install_ksr", "install_ksr_flash_native", "install_ksr_flash",
+                 "generate_pbr_stream", "_install_tatami", "_install_ai",
                  "install_comfyui", "start_comfyui",
                  "do_generate3d", "do_depth", "do_bg", "install_bg_variant",
                  "do_describe", "_do_bench", "_on_click",
                  "install_sam2", "handler", "deleter", "install_catalog_package", "consolidate_catalog_weights"}
         found = [fn for fn in self.demo.fns.values() if getattr(fn.fn, "__name__", "") in names]
-        self.assertGreaterEqual(len(found), 22)
+        self.assertGreaterEqual(len(found), 24)
         for fn in found:
             self.assertEqual(fn.concurrency_id, widgets.GPU_QUEUE["concurrency_id"], fn.name)
             self.assertEqual(fn.concurrency_limit, 1, fn.name)

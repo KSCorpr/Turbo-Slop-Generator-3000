@@ -27,9 +27,12 @@ MAX_OUTPUT_PIXELS = 70_000_000
 # every invocation safely below the limit while preserving single-load speed on
 # normal batches and saving completed images progressively.
 SDCPP_DGL_MAX_TILES_PER_RUN = 350
+# Native Kandinsky ImageSR 2.0 Flash 2B INT8 ConvRot requires sd.cpp PR #2678 (build 1281+).
+FLASH_SDCPP_MIN_BUILD = 1281
+FLASH_SDCPP_MAX_IMAGES_PER_RUN = 6
 VALID_DTYPES = ("auto", "bf16", "fp16")
 VALID_MEMORY_MODES = ("auto", "strata", "strata_pure", "sequential", "model", "gpu")
-VALID_BACKENDS = ("auto", "sdcpp", "flash", "diffusers")
+VALID_BACKENDS = ("auto", "sdcpp", "flash-sdcpp", "flash", "diffusers")
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _TILE_RE = re.compile(r"fold upscale_tile:\s*item\s+(\d+)/(\d+)")
@@ -54,7 +57,7 @@ def validate_controls(scale, creativity, overlap, dtype, memory_mode, backend="a
     if memory_mode not in VALID_MEMORY_MODES:
         raise ValueError("Choose a listed memory mode (auto, strata, strata_pure, sequential, model or gpu).")
     if backend not in VALID_BACKENDS:
-        raise ValueError("Choose a listed engine (auto, sdcpp, flash or diffusers).")
+        raise ValueError("Choose a listed engine (auto, sdcpp, flash-sdcpp, flash or diffusers).")
 
 
 def target_size(size: tuple[int, int], scale: int) -> tuple[int, int]:
@@ -305,11 +308,20 @@ def _sdcpp_supports_dgl(sd_cli: Path | None) -> bool:
     return sd_cli is not None and "--script" in sdcpp.supported_options(sd_cli)
 
 
+def _sdcpp_supports_flash_native(sd_cli: Path | None) -> bool:
+    if not _sdcpp_supports_dgl(sd_cli):
+        return False
+    build = sdcpp.engine_build_number()
+    return build is None or build >= FLASH_SDCPP_MIN_BUILD
+
+
 def resolve_backend(backend: str, scale: int, sd_cli: Path | None) -> str:
-    """Pick native sd.cpp 4B GGUF, Flash 2B GGUF Q8_0, or legacy Diffusers."""
+    """Pick native sd.cpp 4B GGUF, native Flash 2B INT8 ConvRot, PyTorch Flash 2B, or legacy Diffusers."""
     has_gguf = artifacts.gguf_ready()
+    has_flash_native = artifacts.flash_native_ready()
     has_flash = artifacts.flash_ready()
     has_dgl = _sdcpp_supports_dgl(sd_cli)
+    has_flash_dgl = _sdcpp_supports_flash_native(sd_cli)
     has_diffusers = artifacts.ready()
 
     if backend == "sdcpp":
@@ -324,19 +336,34 @@ def resolve_backend(backend: str, scale: int, sd_cli: Path | None) -> str:
             )
         return "sdcpp"
 
+    if backend == "flash-sdcpp":
+        if not has_flash_dgl:
+            build = sdcpp.engine_build_number()
+            detail = f" (current build: {build})" if build is not None else ""
+            raise sdcpp.EngineError(
+                f"Native Kandinsky Flash 2B INT8 ConvRot requires sd.cpp build {FLASH_SDCPP_MIN_BUILD}+ "
+                f"(PR #2678){detail}. Run update.bat --engine first."
+            )
+        if not has_flash_native:
+            raise RuntimeError(
+                "Kandinsky ImageSR 2.0 Flash 2B Native INT8 ConvRot (2.1 GB) is not installed yet. "
+                "Click 'Install Native Flash 2B' from this tab or Models first."
+            )
+        return "flash-sdcpp"
+
     if backend == "flash":
         if not has_flash:
             raise RuntimeError(
-                "Kandinsky ImageSR 2.0 Flash 2B GGUF Q8_0 (2.2 GB) is not installed yet. "
-                "Click 'Install Flash 2B GGUF Q8_0' from this tab or Models first."
+                "Kandinsky ImageSR 2.0 Flash 2B PyTorch GGUF Q8_0 (2.2 GB) is not installed yet. "
+                "Click 'Install PyTorch Flash 2B' from this tab or Models first."
             )
         return "flash"
 
     if backend == "diffusers":
         if scale == 1:
             raise ValueError(
-                "Native ×1 enhancement requires Kandinsky ImageSR 2.0 Native sd.cpp GGUF Q8_0 (4.1 GB) "
-                "or Flash 2B GGUF Q8_0 (2.2 GB)."
+                "Native ×1 enhancement requires Kandinsky ImageSR 2.0 Native sd.cpp GGUF Q8_0 (4.1 GB), "
+                "Native Flash 2B INT8 ConvRot (2.1 GB), or PyTorch Flash 2B GGUF Q8_0 (2.2 GB)."
             )
         if not has_diffusers:
             raise RuntimeError(
@@ -345,25 +372,34 @@ def resolve_backend(backend: str, scale: int, sd_cli: Path | None) -> str:
             )
         return "diffusers"
 
-    # Auto: prefer native sd.cpp GGUF Q8_0, then Flash 2B GGUF Q8_0, then legacy Diffusers.
+    # Auto: prefer native sd.cpp 4B GGUF Q8_0, then native Flash 2B INT8 ConvRot, then PyTorch Flash 2B, then legacy Diffusers.
     if has_gguf and has_dgl:
         return "sdcpp"
+    if has_flash_native and has_flash_dgl:
+        return "flash-sdcpp"
     if has_flash:
         return "flash"
     if has_diffusers:
         if scale == 1:
             raise ValueError(
-                "Native ×1 enhancement requires Kandinsky ImageSR 2.0 Native sd.cpp GGUF Q8_0 (4.1 GB) "
-                "or Flash 2B GGUF Q8_0 (2.2 GB)."
+                "Native ×1 enhancement requires Kandinsky ImageSR 2.0 Native sd.cpp GGUF Q8_0 (4.1 GB), "
+                "Native Flash 2B INT8 ConvRot (2.1 GB), or PyTorch Flash 2B GGUF Q8_0 (2.2 GB)."
             )
         return "diffusers"
+    if has_flash_native and not has_flash_dgl:
+        build = sdcpp.engine_build_number()
+        detail = f" (current build: {build})" if build is not None else ""
+        raise sdcpp.EngineError(
+            f"Native Kandinsky Flash 2B weights are installed, but your sd-cli build is below {FLASH_SDCPP_MIN_BUILD} "
+            f"(PR #2678){detail}. Run update.bat --engine."
+        )
     if has_gguf and not has_dgl:
         raise sdcpp.EngineError(
             "Kandinsky SR 2.0 GGUF Q8_0 weights are installed, but your sd-cli build lacks DGL (`--script`). "
             "Run update.bat --engine."
         )
     raise RuntimeError(
-        "Install Kandinsky ImageSR 2.0 Native GGUF Q8_0 (4.1 GB) or Flash 2B GGUF Q8_0 (2.2 GB) "
+        "Install Kandinsky ImageSR 2.0 Native GGUF Q8_0 (4.1 GB) or Native Flash 2B INT8 ConvRot (2.1 GB) "
         "from this tab or Models first."
     )
 
@@ -499,6 +535,108 @@ fn main() {{
 """
 
 
+def build_sdcpp_flash_dgl_script(
+    *,
+    dit_path: Path,
+    vae_path: Path,
+    jobs: list[tuple[Path, Path]],
+    scale: int,
+    timestep: float,
+    overlap: float = 0.25,
+    attn_type: str = "flash",
+) -> str:
+    """Render an sd.cpp DGL script for Kandinsky ImageSR 2.0 Flash 2B INT8 ConvRot (PR #2678).
+
+    Based on upstream `dgl-templates/kandinsky_imagesr/flash-upscale.dgl`:
+    - Loads the INT8 ConvRot Flash 2B DiT and shared FLUX VAE once per chunk.
+    - Tiles ONLY the VAE encode/decode (1024×1024); all 31×31 Flash neighborhood attention
+      windows share a single latent grid padded to multiple of 16 and >= 496 px.
+    - Applies multi-scale wavelet low-frequency color lock against the bicubic reference.
+    """
+    if not jobs:
+        raise ValueError("No images queued for Kandinsky ImageSR 2.0 Flash.")
+    q = lambda value: json.dumps(str(value))
+    eff_attn = attn_type if attn_type in ("flash", "int8", "sage") else "flash"
+    job_items = ",\n        ".join(
+        f"{{input = {q(src)}, output = {q(dst)}}}" for src, dst in jobs
+    )
+    enlarge_expr = (
+        "input"
+        if int(scale) == 1
+        else 'tensor::clamp(tensor::interpolate(input, [width, height], mode = "bicubic"), 0, 1)'
+    )
+    return f"""# version: 0.0.0
+# Auto-generated Kandinsky ImageSR 2.0 Flash 2B native sd.cpp script (×{int(scale)}, t={timestep:g})
+
+var {{
+    dit_path = {q(dit_path)}
+    vae_path = {q(vae_path)}
+    factor = {int(scale)}
+    timestep = {float(timestep):.10g}
+    vae_overlap = {float(overlap):g}
+    jobs = [
+        {job_items}
+    ]
+}}
+
+fn edge_indices(start, count, length) {{
+    indices = tensor::cast(tensor::arange(start, start + count), "f64")
+    return tensor::cast(tensor::clamp(indices, 0, length - 1), "i64")
+}}
+
+fn pad_indices(length) {{
+    # A 31-token neighborhood spans 496 pixels on the 16-pixel patch grid.
+    aligned = math::ceil_div(length, 16) * 16
+    return edge_indices(0, aligned + 496 - math::min(aligned, 496), length)
+}}
+
+fn blur_axis(pixels, axis, radius) {{
+    length = tensor::shape(pixels)[axis]
+    left = tensor::index_select(pixels, axis, edge_indices(-radius, length, length))
+    right = tensor::index_select(pixels, axis, edge_indices(radius, length, length))
+    return tensor::add(tensor::mul(pixels, 0.5), tensor::mul(tensor::add(left, right), 0.25))
+}}
+
+fn lowpass(delta, radius) {{
+    return blur_axis(blur_axis(delta, 0, radius), 1, radius)
+}}
+
+fn upscale_image(job, predict, vae, rng, sigmas, tiles, f) {{
+    input = image::to_f32(image::load(job.input), channels = 3)
+    shape = tensor::shape(input)
+    width = shape[0] * f
+    height = shape[1] * f
+    ref = {enlarge_expr}
+    padded_x = tensor::index_select(ref, axis = 0, indices = pad_indices(width))
+    padded = tensor::index_select(padded_x, axis = 1, indices = pad_indices(height))
+
+    # Only the VAE is tiled. All Flash attention windows share one latent.
+    encoded = vae_encode(vae, padded, rng = rng, posterior = "mode", tiling = tiles)
+    latent = tensor::mul(encoded, 0.3611)
+    restored = sample(latent, sigmas, predict = predict, method = "euler", rng = rng)
+    decoded = vae_decode(vae, tensor::div(restored, 0.3611), dtype = "f32", tiling = tiles)
+    cropped = tensor::crop(decoded, axes = [0, 1], start = [0, 0], size = [width, height])
+
+    delta = tensor::add(ref, tensor::mul(cropped, -1.0))
+    correction = fold([1, 2, 4, 8, 16], delta, process = lowpass)
+    output = image::to_u8(tensor::clamp(tensor::add(cropped, correction), 0, 1))
+    return image::save(job.output, output)
+}}
+
+fn main() {{
+    dit = load_dit(dit_path, attn_type = "{eff_attn}")
+    vae = load_vae(vae_path, family = "flux")
+    predict = predictor(dit, {{}})
+    tiles = tiling(tile_size_w = 1024, tile_size_h = 1024, target_overlap = vae_overlap)
+    rng = make_rng("cpu", seed = 42)
+    sigmas = tensor::vector([timestep, 0.0], dtype = "f32")
+    saved = map(jobs, process = upscale_image, predict = predict, vae = vae, rng = rng,
+                sigmas = sigmas, tiles = tiles, f = factor)
+    return {{outputs = saved}}
+}}
+"""
+
+
 def _prepare_rgb_and_alpha(source: Path, dest_rgb: Path) -> Image.Image | None:
     """Normalize EXIF orientation and split alpha so native sd.cpp handles RGB cleanly."""
     with Image.open(source) as raw:
@@ -538,6 +676,7 @@ def _run_sdcpp_jobs(
     cap = prefs.get("max_vram") if prefs.get("system_mode") == "manual" else None
     max_vram = sdcpp.max_vram_arg(cap or "auto", spare_gib=1.0) if "--max-vram" in known else ""
     max_ram = sdcpp.max_ram_arg(prefs.get("max_ram") or "") if "--max-ram" in known else ""
+    segmented_compute = sdcpp.segmented_compute_arg(prefs.get("segmented_compute") or "")
     attn_type = (
         "int8"
         if sage_attention.int8_requested(sd_cli, gpu_index, prefs, log)
@@ -622,6 +761,7 @@ def _run_sdcpp_jobs(
                     auto_fit=use_auto_fit,
                     max_vram=max_vram,
                     max_ram=max_ram,
+                    segmented_compute=segmented_compute,
                 )
                 try:
                     sdcpp.run(cmd, log=progress_log, gpu_index=gpu_index, all_gpus=False)
@@ -636,6 +776,7 @@ def _run_sdcpp_jobs(
                         auto_fit=use_auto_fit,
                         max_vram=retry_vram,
                         max_ram=max_ram,
+                        segmented_compute=segmented_compute,
                     )
                     if "--disable-prefetch" in known:
                         retry_cmd.append("--disable-prefetch")
@@ -665,6 +806,147 @@ def _run_sdcpp_jobs(
             return outputs, outputs[0]
 
         zip_path = _allocate_output(f"kandinsky-sr2-x{scale}_batch_{len(outputs)}img", "zip", used)
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as archive:
+            for out_path in outputs:
+                archive.write(out_path, arcname=out_path.name)
+        log(f"Saved {len(outputs)} PNG(s) to {settings.OUTPUT_DIR} and batch archive {zip_path.name}.")
+        return outputs, zip_path
+
+
+def _run_sdcpp_flash_jobs(
+    specs: list[tuple[Path, tuple[int, int], tuple[int, int]]],
+    scale: int,
+    creativity: int,
+    overlap: float,
+    sd_cli: Path,
+    log,
+) -> tuple[list[Path], Path]:
+    prefs = settings.load_prefs()
+    gpu_index = settings.generation_gpu_index(prefs)
+    sel_gpu = hardware.select_gpu(hardware.detect_gpus(), gpu_index)
+    known = sdcpp.supported_options(sd_cli)
+    use_auto_fit = "--auto-fit" in known
+    cap = prefs.get("max_vram") if prefs.get("system_mode") == "manual" else None
+    max_vram = sdcpp.max_vram_arg(cap or "auto", spare_gib=1.0) if "--max-vram" in known else ""
+    max_ram = sdcpp.max_ram_arg(prefs.get("max_ram") or "") if "--max-ram" in known else ""
+    segmented_compute = sdcpp.segmented_compute_arg(prefs.get("segmented_compute") or "")
+    timestep = artifacts.CREATIVITY_TIMESTEPS[scale][creativity]
+    dit_path = artifacts.flash_native_dit_path()
+    vae_path = artifacts.gguf_vae_path()
+
+    chunk_size = max(1, int(FLASH_SDCPP_MAX_IMAGES_PER_RUN))
+    chunks = [specs[i:i + chunk_size] for i in range(0, len(specs), chunk_size)]
+    gpu_label = f"{sel_gpu.name} ({sel_gpu.vram_gb:.0f} GB)" if sel_gpu else "CPU"
+    if len(specs) == 1:
+        _path, (w, h), (tw, th) = specs[0]
+        log(
+            f"Kandinsky ImageSR 2.0 Flash 2B [native sd.cpp INT8 ConvRot · {gpu_label}]: "
+            f"{w} × {h} → {tw} × {th} (×{scale}, creativity {creativity}/8, t={timestep:g}, "
+            f"shared 31×31 latent + tiled VAE + wavelet color lock)."
+        )
+    else:
+        chunk_note = (
+            "model loads once in VRAM."
+            if len(chunks) == 1
+            else f"split into {len(chunks)} chunks (≤ {chunk_size} images/run)."
+        )
+        log(
+            f"Kandinsky ImageSR 2.0 Flash 2B batch [native sd.cpp INT8 ConvRot · {gpu_label}]: "
+            f"{len(specs)} images (×{scale}, creativity {creativity}/8, t={timestep:g}) — {chunk_note}"
+        )
+
+    settings.TMP_DIR.mkdir(parents=True, exist_ok=True)
+    used: set[Path] = set()
+    outputs: list[Path] = []
+    image_offset = 0
+
+    with JOB.session():
+        for chunk_idx, chunk_specs in enumerate(chunks, start=1):
+            JOB.check()
+            if len(chunks) > 1:
+                first_img = image_offset + 1
+                last_img = image_offset + len(chunk_specs)
+                img_range = f"image {first_img}" if first_img == last_img else f"images {first_img}–{last_img}"
+                log(f"Chunk {chunk_idx}/{len(chunks)}: {img_range}…")
+
+            with tempfile.TemporaryDirectory(prefix="ksr2-flash-sdcpp-", dir=settings.TMP_DIR) as temporary:
+                temp_dir = Path(temporary)
+                dgl_jobs: list[tuple[Path, Path]] = []
+                staged: list[tuple[Path, Path, Image.Image | None, tuple[int, int]]] = []
+                for idx, (path, _dims, expected) in enumerate(chunk_specs):
+                    JOB.check()
+                    rgb_in = temp_dir / f"{idx:04d}_in.png"
+                    out_tmp = temp_dir / f"{idx:04d}_out.png"
+                    alpha = _prepare_rgb_and_alpha(path, rgb_in)
+                    dgl_jobs.append((rgb_in, out_tmp))
+                    staged.append((path, out_tmp, alpha, expected))
+
+                script_path = temp_dir / "kandinsky_flash.dgl"
+                script_text = build_sdcpp_flash_dgl_script(
+                    dit_path=dit_path,
+                    vae_path=vae_path,
+                    jobs=dgl_jobs,
+                    scale=scale,
+                    timestep=timestep,
+                    overlap=overlap,
+                    attn_type="flash",
+                )
+                script_path.write_text(script_text, encoding="utf-8")
+
+                progress_log = make_sdcpp_progress_logger(
+                    log, total_images=len(specs), image_offset=image_offset
+                )
+                cmd = sdcpp.build_dgl_cmd(
+                    sd_cli,
+                    script_path,
+                    auto_fit=use_auto_fit,
+                    max_vram=max_vram,
+                    max_ram=max_ram,
+                    segmented_compute=segmented_compute,
+                )
+                try:
+                    sdcpp.run(cmd, log=progress_log, gpu_index=gpu_index, all_gpus=False)
+                except sdcpp.VramError:
+                    retry_vram = sdcpp.retry_vram_arg(max_vram) if "--max-vram" in known else ""
+                    if retry_vram == max_vram and "--disable-prefetch" not in known:
+                        raise
+                    log("Kandinsky Flash 2B ran out of VRAM — retrying once with a tighter VRAM budget.")
+                    retry_cmd = sdcpp.build_dgl_cmd(
+                        sd_cli,
+                        script_path,
+                        auto_fit=use_auto_fit,
+                        max_vram=retry_vram,
+                        max_ram=max_ram,
+                        segmented_compute=segmented_compute,
+                    )
+                    if "--disable-prefetch" in known:
+                        retry_cmd.append("--disable-prefetch")
+                    sdcpp.run(
+                        retry_cmd,
+                        log=make_sdcpp_progress_logger(
+                            log, total_images=len(specs), image_offset=image_offset
+                        ),
+                        gpu_index=gpu_index,
+                        all_gpus=False,
+                    )
+                JOB.check()
+
+                for path, out_tmp, alpha, expected in staged:
+                    _verify_output(out_tmp, expected, label=path.name if len(specs) > 1 else "")
+                    _reattach_alpha(out_tmp, alpha, expected)
+
+                for path, out_tmp, _alpha, _expected in staged:
+                    JOB.check()
+                    dest = _allocate_output(f"{_safe_prefix(path.stem)}_kandinsky-sr2-flash-x{scale}", "png", used)
+                    shutil.move(out_tmp, dest)
+                    outputs.append(dest)
+
+            image_offset += len(chunk_specs)
+
+        if len(outputs) == 1:
+            return outputs, outputs[0]
+
+        zip_path = _allocate_output(f"kandinsky-sr2-flash-x{scale}_batch_{len(outputs)}img", "zip", used)
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as archive:
             for out_path in outputs:
                 archive.write(out_path, arcname=out_path.name)
@@ -713,6 +995,12 @@ def upscale(
 
     if chosen == "sdcpp":
         outputs, _ = _run_sdcpp_jobs(
+            [(path, (width, height), expected)], scale, creativity, overlap, sd_cli, log
+        )
+        return outputs[0]
+
+    if chosen == "flash-sdcpp":
+        outputs, _ = _run_sdcpp_flash_jobs(
             [(path, (width, height), expected)], scale, creativity, overlap, sd_cli, log
         )
         return outputs[0]
@@ -818,6 +1106,8 @@ def upscale_batch(
     chosen = resolve_backend(backend, scale, sd_cli)
     if chosen == "sdcpp":
         return _run_sdcpp_jobs(specs, scale, creativity, overlap, sd_cli, log)
+    if chosen == "flash-sdcpp":
+        return _run_sdcpp_flash_jobs(specs, scale, creativity, overlap, sd_cli, log)
 
     is_flash = chosen == "flash"
     flash_args = _flash_cli_args(bool(use_taef1)) if is_flash else []

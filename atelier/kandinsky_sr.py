@@ -41,6 +41,14 @@ FLASH_BASE_FILES: dict[str, int] = {
     "vae/diffusion_pytorch_model.safetensors": 167_666_902,
 }
 
+# Official MIT Kandinsky ImageSR 2.0 Flash 2B · INT8 ConvRot (1.93 GiB DiT + shared 0.16 GiB FLUX VAE).
+# Runs 100% natively in sd.cpp via DGL (PR #2678, build 1281+): zero PyTorch venv, native CUDA 31x31
+# neighborhood attention on a shared latent grid, tiled VAE, and wavelet low-frequency color lock.
+FLASH_CONVROT_REPO = "kandinskylab/Kandinsky-ImageSR-2.0-Flash-INT8-ConvRot"
+FLASH_CONVROT_REVISION = "b20680de1a5f756a0fa0c4f25683c656460263e2"
+FLASH_CONVROT_FILE = "Kandinsky-ImageSR-2.0-Flash-INT8-ConvRot.safetensors"
+FLASH_CONVROT_SIZE = 2_077_009_336
+
 # Optional tiny autoencoder for ultra-fast Flash preview (~9.8 MB, MIT).
 TAEF1_REPO = "madebyollin/taef1"
 TAEF1_REVISION = "b1b2d00e9e440cfbf3dedb34266864da86016ceb"
@@ -50,8 +58,9 @@ TAEF1_FILES: dict[str, int] = {
 }
 
 CATALOG_VARIANTS: tuple[tuple[str, str], ...] = (
-    ("Native sd.cpp · 4B GGUF Q8_0 (4.1 GB · 100% VRAM · ×1/×2/×4 · recommended)", "gguf"),
-    ("Flash 2B · GGUF Q8_0 (2.2 GB · shared latent grid · ×1/×2/×4 · fastest on RTX 30xx+)", "flash-gguf"),
+    ("Native sd.cpp · 4B GGUF Q8_0 (4.1 GB · 100% VRAM · ×1/×2/×4 · best for 8K)", "gguf"),
+    ("Native sd.cpp · Flash 2B INT8 ConvRot (2.1 GB · zero venv · wavelet color · ×1/×2/×4 · fastest)", "flash-sdcpp"),
+    ("Flash 2B · PyTorch GGUF Q8_0 (2.2 GB · optional TAEF1 preview · ×1/×2/×4)", "flash-gguf"),
     ("Legacy Diffusers · 4B BF16 (10.4 GB · isolated venv · StrataRing)", "diffusers"),
 )
 
@@ -103,6 +112,14 @@ def flash_gguf_path() -> Path:
     return flash_gguf_dir() / FLASH_GGUF_FILE
 
 
+def flash_native_dir() -> Path:
+    return settings.model_repo_dir(FLASH_CONVROT_REPO)
+
+
+def flash_native_dit_path() -> Path:
+    return flash_native_dir() / FLASH_CONVROT_FILE
+
+
 def taef1_dir() -> Path:
     return settings.model_repo_dir(TAEF1_REPO)
 
@@ -125,6 +142,17 @@ def gguf_ready() -> bool:
     return (
         dit.is_file()
         and dit.stat().st_size == GGUF_FILES[GGUF_DIT_FILE]
+        and vae.is_file()
+        and vae.stat().st_size == GGUF_FILES[GGUF_VAE_FILE]
+    )
+
+
+def flash_native_ready() -> bool:
+    dit = flash_native_dit_path()
+    vae = gguf_vae_path()
+    return (
+        dit.is_file()
+        and dit.stat().st_size == FLASH_CONVROT_SIZE
         and vae.is_file()
         and vae.stat().st_size == GGUF_FILES[GGUF_VAE_FILE]
     )
@@ -188,7 +216,7 @@ def ready() -> bool:
 
 
 def any_ready() -> bool:
-    return gguf_ready() or flash_ready() or ready()
+    return gguf_ready() or flash_native_ready() or flash_ready() or ready()
 
 
 def _reuse_existing_flux_vae(dest: Path, expected_size: int) -> bool:
@@ -245,6 +273,57 @@ def download_gguf(log=print) -> dict[str, Path]:
                 filename=GGUF_VAE_FILE,
                 revision=GGUF_REVISION,
                 local_dir=str(target_dir),
+            )
+        )
+        if vae_path.stat().st_size != vae_size:
+            raise RuntimeError("Incomplete Kandinsky ImageSR 2.0 file: " + GGUF_VAE_FILE)
+        out["vae"] = vae_path
+
+    return out
+
+
+def download_flash_native(log=print) -> dict[str, Path]:
+    """Download official Kandinsky ImageSR 2.0 Flash 2B INT8 ConvRot (1.93 GiB) + shared FLUX VAE (0.16 GiB)."""
+    target_dir = flash_native_dir()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    out: dict[str, Path] = {}
+
+    dit_dest = flash_native_dit_path()
+    if dit_dest.is_file() and dit_dest.stat().st_size == FLASH_CONVROT_SIZE:
+        log(f"Kandinsky Flash 2B INT8 ConvRot: already installed — {dit_dest.name}")
+        out["dit"] = dit_dest
+    else:
+        log(
+            f"Downloading Kandinsky Flash 2B INT8 ConvRot (~1.93 GiB): "
+            f"{FLASH_CONVROT_REPO} / {FLASH_CONVROT_FILE}"
+        )
+        dit_path = Path(
+            transfers.hf_hub_download(
+                repo_id=FLASH_CONVROT_REPO,
+                filename=FLASH_CONVROT_FILE,
+                revision=FLASH_CONVROT_REVISION,
+                local_dir=str(target_dir),
+            )
+        )
+        if dit_path.stat().st_size != FLASH_CONVROT_SIZE:
+            raise RuntimeError("Incomplete Kandinsky ImageSR 2.0 Flash file: " + FLASH_CONVROT_FILE)
+        out["dit"] = dit_path
+
+    vae_existing = gguf_vae_path()
+    vae_size = GGUF_FILES[GGUF_VAE_FILE]
+    if vae_existing.is_file() and vae_existing.stat().st_size == vae_size:
+        log(f"Kandinsky Flash 2B FLUX VAE: reused existing — {vae_existing.name}")
+        out["vae"] = vae_existing
+    else:
+        vae_dir = gguf_dir()
+        vae_dir.mkdir(parents=True, exist_ok=True)
+        log(f"Downloading Kandinsky Flash 2B FLUX VAE (~0.16 GiB): {GGUF_REPO} / {GGUF_VAE_FILE}")
+        vae_path = Path(
+            transfers.hf_hub_download(
+                repo_id=GGUF_REPO,
+                filename=GGUF_VAE_FILE,
+                revision=GGUF_REVISION,
+                local_dir=str(vae_dir),
             )
         )
         if vae_path.stat().st_size != vae_size:

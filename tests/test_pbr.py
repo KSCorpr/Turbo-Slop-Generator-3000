@@ -463,9 +463,121 @@ class PbrIntegrationTests(unittest.TestCase):
         pkg = model_catalog.get("addon:pbr")
         self.assertIsNotNone(pkg)
         self.assertEqual(pkg.category, "Toolkit")
+        self.assertEqual([v for _, v in pkg.variants], ["tatami", "marigold"])
         inv_keys = {item.key for item in inventory.items()}
         self.assertIn("engine_pbr", inv_keys)
         self.assertIn("pbr_models", inv_keys)
+        self.assertIn("pbr_tatami_models", inv_keys)
+        expected_dirs = maintenance._expected_model_dirs()
+        self.assertIn(settings.model_repo_dir(pbr_artifacts.TATAMI_REPO).name, expected_dirs)
+        self.assertIn(settings.model_repo_dir(pbr_artifacts.TATAMI_BASE_REPO).name, expected_dirs)
+
+    def test_comfy_tatami_native_dgl_script_catalog_and_end_to_end(self):
+        from atelier import hardware, transfers
+        from atelier.engine import sdcpp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            models_dir = root / "models"
+            out_dir = root / "outputs"
+            tmp_dir = root / "tmp"
+            bin_dir = root / "bin"
+            for d in (models_dir, out_dir, tmp_dir, bin_dir):
+                d.mkdir(parents=True, exist_ok=True)
+            src = root / "brick_wall.png"
+            _synthetic_tileable_texture(64).save(src)
+            sd_cli = bin_dir / "sd-cli"
+            sd_cli.touch()
+
+            def _fake_download(repo_id, filename, revision=None, local_dir=None, **_):
+                dest = Path(local_dir) / filename
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                size = (
+                    pbr_artifacts.TATAMI_BASE_SIZE
+                    if repo_id == pbr_artifacts.TATAMI_BASE_REPO
+                    else pbr_artifacts.TATAMI_FILES[filename]
+                )
+                with open(dest, "wb") as fh:
+                    fh.truncate(size)
+                return str(dest)
+
+            with patch.object(settings, "MODELS_DIR", models_dir), \
+                 patch.object(settings, "OUTPUT_DIR", out_dir), \
+                 patch.object(settings, "TMP_DIR", tmp_dir), \
+                 patch.object(settings, "BIN_DIR", bin_dir), \
+                 patch.object(settings, "ensure_dirs", lambda: None), \
+                 patch.object(transfers, "hf_hub_download", side_effect=_fake_download):
+                self.assertFalse(pbr_artifacts.tatami_ready())
+                model_catalog.install("addon:pbr", variant="tatami", log=lambda _: None)
+                self.assertTrue(pbr_artifacts.tatami_ready())
+                self.assertTrue(model_catalog.ready("addon:pbr", "tatami"))
+                self.assertTrue(model_catalog.ready("addon:pbr"))
+
+                # DGL script covers circular wrap vs direct pass + float32 height.npy export.
+                script_wrap = pbr_engine.build_tatami_dgl_script(
+                    model_path=pbr_artifacts.tatami_base_path(),
+                    tatami_dir=pbr_artifacts.tatami_dir(),
+                    input_path=src,
+                    out_dir=tmp_dir,
+                    wrap=64,
+                )
+                self.assertIn("wrap_axis(wrap_axis(pixels", script_wrap)
+                self.assertIn("tensor::save(height_npy_path, height)", script_wrap)
+                self.assertIn('params_backend = "cpu"', script_wrap)
+
+                script_nowrap = pbr_engine.build_tatami_dgl_script(
+                    model_path=pbr_artifacts.tatami_base_path(),
+                    tatami_dir=pbr_artifacts.tatami_dir(),
+                    input_path=src,
+                    out_dir=tmp_dir,
+                    wrap=0,
+                )
+                self.assertNotIn("wrap_axis(wrap_axis(pixels", script_nowrap)
+
+                # Build number guard rejects builds older than PR #2656 (1274).
+                help_txt = "--script --auto-fit on|off --max-vram --max-ram --disable-prefetch --segmented-compute"
+                with patch.object(settings, "find_sd_cli", return_value=sd_cli), \
+                     patch.object(sdcpp, "binary_help", return_value=help_txt), \
+                     patch.object(sdcpp, "engine_build_number", return_value=1273):
+                    with self.assertRaisesRegex(sdcpp.EngineError, "1274"):
+                        pbr_engine.generate_pbr(src, mode="tatami", log=lambda _: None)
+
+                # End-to-end execution with VRAM retry (--max-vram 6 + --disable-prefetch), float32 height.npy, and bonus AO.
+                ampere = hardware.Gpu(0, "RTX 3060", 12, "ampere", True, "8.6")
+                seen_cmds: list[list[str]] = []
+
+                def _fake_sdcpp_run(cmd, log=None, gpu_index=None, all_gpus=False):
+                    seen_cmds.append(list(cmd))
+                    if len(seen_cmds) == 1:
+                        raise sdcpp.VramError("CUDA out of memory")
+                    script_p = Path(cmd[cmd.index("--script") + 1])
+                    dgl_out = script_p.parent / "tatami_out"
+                    Image.new("RGB", (64, 64), (160, 120, 90)).save(dgl_out / "basecolor.png")
+                    Image.new("RGB", (64, 64), (140, 140, 140)).save(dgl_out / "roughness.png")
+                    Image.new("RGB", (64, 64), (210, 210, 210)).save(dgl_out / "ao.png")
+                    Image.new("RGB", (64, 64), (128, 128, 128)).save(dgl_out / "height.png")
+                    Image.new("RGB", (64, 64), (128, 128, 255)).save(dgl_out / "normal.png")
+                    h_arr = np.linspace(0.1, 0.9, 64 * 64, dtype=np.float32).reshape(64, 64)
+                    np.save(dgl_out / "height.npy", h_arr)
+
+                with patch.object(settings, "find_sd_cli", return_value=sd_cli), \
+                     patch.object(sdcpp, "binary_help", return_value=help_txt), \
+                     patch.object(sdcpp, "engine_build_number", return_value=1294), \
+                     patch.object(hardware, "detect_gpus", return_value=(ampere,)), \
+                     patch.object(sdcpp, "run", side_effect=_fake_sdcpp_run):
+                    result = pbr_engine.generate_pbr(src, mode="tatami", seamless=True, log=lambda _: None)
+
+                self.assertEqual(len(seen_cmds), 2)
+                self.assertIn("--max-vram", seen_cmds[1])
+                self.assertEqual(seen_cmds[1][seen_cmds[1].index("--max-vram") + 1], "6")
+                self.assertIn("--disable-prefetch", seen_cmds[1])
+                self.assertIn("ao", result.paths)
+                with zipfile.ZipFile(result.zip_path) as zf:
+                    names = set(zf.namelist())
+                    self.assertIn("brick_wall_basecolor.png", names)
+                    self.assertIn("brick_wall_displacement.png", names)
+                    self.assertIn("brick_wall_ao.png", names)
+                    self.assertEqual(len(names), 9)
 
     def test_pbr_tab_is_pragmatic_vray_ui_with_zero_accordions_and_no_confusing_toggles(self):
         with gr.Blocks() as demo:
@@ -476,6 +588,7 @@ class PbrIntegrationTests(unittest.TestCase):
         self.assertFalse(by_id["pbr-seamless"].value)
         for expected_id in (
             "pbr-mode",
+            "pbr-install-tatami",
             "pbr-source",
             "pbr-preset",
             "pbr-seamless",

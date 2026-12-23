@@ -650,6 +650,16 @@ def build_settings_tab(profile_bar=None):
                     label="Layer streaming from RAM",
                     info=t("Requires the model to be kept in RAM. Without "
                            "that, the engine ignores the option."))
+            segmented_compute = gr.Dropdown(
+                [
+                    ("Automatic (sd.cpp default)", ""),
+                    ("Force segmented (--segmented-compute on · prevents TDR timeout on 12–16 MP)", "on"),
+                    ("Disabled (--segmented-compute off · monolithic graph)", "off"),
+                ],
+                value=prefs.get("segmented_compute", ""),
+                label="Segmented compute (--segmented-compute · sd.cpp build 1293+)",
+                elem_id="settings-segmented-compute",
+            )
             comfy_pixel_head = gr.Checkbox(
                 value=bool(prefs.get("comfyui_krea_pixel_head", True)),
                 label="ComfyUI · Krea-2 PixelHead Zero-VAE decode (~25× faster)",
@@ -665,6 +675,21 @@ def build_settings_tab(profile_bar=None):
             # quand on coche quelque chose ici. Un réglage qui s'applique sans
             # rien dire de visible, c'est un réglage dont on doute.
             expert_status = gr.Markdown("", elem_classes="feedback", visible=False)
+
+            def apply_segmented_compute(val):
+                cleaned = (val or "").strip()
+                _save(segmented_compute=cleaned)
+                return _said(_OK + (
+                    f"Segmented compute set to '{cleaned}'."
+                    if cleaned else "Segmented compute set to automatic (sd.cpp default)."
+                ))
+
+            segmented_compute.input(
+                apply_segmented_compute,
+                inputs=segmented_compute,
+                outputs=expert_status,
+                queue=False,
+            )
             comfy_pixel_head.input(
                 lambda enabled: (
                     _save(comfyui_krea_pixel_head=bool(enabled)),

@@ -105,11 +105,22 @@ def build_pbr_tab() -> None:
             "Also exports **Reflection** & **Specular** *(Linear)* for classic V-Ray / custom Reflect setups."
         )
 
+        def _install_status() -> str:
+            parts: list[str] = []
+            if artifacts.tatami_ready():
+                parts.append("✅ **Comfy Tatami** (Native `sd.cpp` · Apache-2.0)")
+            if artifacts.ready():
+                parts.append("✅ **Marigold v1** (PyTorch FP16)")
+            if parts:
+                return " · ".join(parts)
+            return "Optional AI engines not installed yet (Fast analytical is ready right away)."
+
         with gr.Row():
             mode = gr.Radio(
                 [
                     ("Fast analytical (instant · full resolution · 0 download)", "analytical"),
-                    ("AI PBR · Marigold IID + Normals (de-lit Albedo, Roughness, Metalness, Normals)", "ai"),
+                    ("Comfy Tatami · Native sd.cpp PBR (SOTA · seamless wrap · float32 Height · zero venv)", "tatami"),
+                    ("AI PBR · Marigold v1 (PyTorch FP16 · Albedo, Roughness, Metalness, Normals)", "ai"),
                 ],
                 value="analytical",
                 label="Extraction engine",
@@ -117,14 +128,19 @@ def build_pbr_tab() -> None:
                 scale=3,
             )
             with gr.Column(scale=2):
-                install = gr.Button(
-                    "Install / repair AI PBR (~4.3 GB FP16 weights)",
-                    size="sm",
-                    elem_id="pbr-install",
-                )
+                with gr.Row():
+                    install_tatami = gr.Button(
+                        "Install Comfy Tatami (Native sd.cpp)",
+                        size="sm",
+                        elem_id="pbr-install-tatami",
+                    )
+                    install = gr.Button(
+                        "Install / repair Marigold AI (~4.3 GB)",
+                        size="sm",
+                        elem_id="pbr-install",
+                    )
                 installed = gr.Markdown(
-                    "AI PBR installed." if artifacts.ready() else
-                    "Optional AI PBR not installed yet (Fast analytical is ready right away).",
+                    _install_status(),
                     elem_id="pbr-installed",
                 )
 
@@ -288,13 +304,23 @@ def build_pbr_tab() -> None:
             queue=False,
         )
 
-        def _install_ai():
-            for st, _, lines in stream_task(lambda logger: model_catalog.install("addon:pbr", log=logger)):
-                done = "AI PBR installed." if artifacts.ready() else (
-                    "Optional AI PBR not installed yet (Fast analytical is ready right away)."
-                )
-                yield st, done, lines
+        def _install_tatami():
+            for st, _, lines in stream_task(
+                lambda logger: model_catalog.install("addon:pbr", variant="tatami", log=logger)
+            ):
+                yield st, _install_status(), lines
 
+        def _install_ai():
+            for st, _, lines in stream_task(
+                lambda logger: model_catalog.install("addon:pbr", variant="marigold", log=logger)
+            ):
+                yield st, _install_status(), lines
+
+        install_tatami.click(
+            _install_tatami,
+            outputs=[status, installed, log],
+            **widgets.GPU_QUEUE,
+        )
         install.click(
             _install_ai,
             outputs=[status, installed, log],

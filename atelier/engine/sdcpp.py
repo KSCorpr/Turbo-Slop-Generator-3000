@@ -152,6 +152,7 @@ class GenRequest:
     disable_prefetch: bool = False
     flash_attn_mode: str = ""          # "on" | "off" | "auto" (prefers --flash-attn over deprecated --diffusion-fa)
     linear_type: str = ""              # e.g. "dit=i8" for runtime INT8 GEMM on quantized GGUF weights
+    segmented_compute: str = ""        # "auto" | "on" | "off" (sd.cpp PR #2683 --segmented-compute)
 
 
 # --------------------------------------------------------------------------- #
@@ -264,6 +265,12 @@ def memory_args(sd_cli: Path | None, req: "GenRequest") -> list[str]:
         args += ["--max-vram", req.max_vram]
     if req.max_ram and "--max-ram" in known:
         args += ["--max-ram", req.max_ram]
+    seg_mode = segmented_compute_arg(req.segmented_compute)
+    if seg_mode:
+        if "--segmented-compute" in known:
+            args += ["--segmented-compute", seg_mode]
+        elif seg_mode == "off" and "--disable-segmented-compute" in known:
+            args.append("--disable-segmented-compute")
     if req.disable_prefetch and "--disable-prefetch" in known:
         args.append("--disable-prefetch")
     # Le streaming ne dépend pas de --max-vram. Il dépend de poids de diffusion
@@ -304,6 +311,13 @@ def memory_args(sd_cli: Path | None, req: "GenRequest") -> list[str]:
         from .. import sage_attention
         if sage_attention.int8_availability(sd_cli, req.gpu_index)[0]:
             args += ["--attn-type", "diffusion=int8"]
+    elif req.attn_type in ("sage", "sage1", "sage2", "sage2++", "sage3"):
+        from .. import sage_attention
+        if sage_attention.availability(sd_cli, req.gpu_index)[0]:
+            if "--attn-type" in known and req.attn_type != "sage":
+                args += ["--attn-type", f"diffusion={req.attn_type}"]
+            else:
+                args.append("--sage-attn")
     elif req.sage_attn:
         from .. import sage_attention
         if sage_attention.availability(sd_cli, req.gpu_index)[0]:
@@ -315,7 +329,8 @@ def memory_args(sd_cli: Path | None, req: "GenRequest") -> list[str]:
         # celui-ci ne sélectionne pas le calcul multi-GPU par couche/rangée.
         # On ne l'envoie donc qu'aux moteurs où il avait encore un effet.
         if (req.split_mode and "--split-mode" in known
-                and "--disable-segmented-compute" not in known):
+                and "--disable-segmented-compute" not in known
+                and "--segmented-compute" not in known):
             args += ["--split-mode", req.split_mode]
     elif (req.encoder_gpu_index is not None
             and req.encoder_gpu_index != req.gpu_index):
@@ -495,6 +510,24 @@ def max_ram_arg(setting: str) -> str:
     if not s or s.lower() in ("off", "0", "auto", "unlimited"):
         return ""
     return s
+
+
+def segmented_compute_arg(setting: str) -> str:
+    """Normalize a `--segmented-compute` value (`auto`, `on`, `off`) or empty string."""
+    s = (setting or "").strip().lower()
+    return s if s in ("auto", "on", "off") else ""
+
+
+def engine_build_number() -> int | None:
+    """Return the installed official sd.cpp build number from engine-manifest.json, if present."""
+    import json
+    try:
+        data = json.loads((settings.BIN_DIR / "engine-manifest.json").read_text(encoding="utf-8"))
+        tag = data.get("tag") if isinstance(data, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+    m = re.match(r"master-(\d+)(?:-|$)", str(tag or ""))
+    return int(m.group(1)) if m else None
 
 
 def hires_args(h: "HiresParams") -> list[str]:
@@ -780,12 +813,13 @@ def build_dgl_cmd(
     auto_fit: bool = False,
     max_vram: str = "",
     max_ram: str = "",
+    segmented_compute: str = "",
     dgl_args: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Build an `sd-cli -M dgl --script <path>` command with memory guards."""
     known = supported_options(sd_cli)
     if "--script" not in known:
-        raise EngineError("DGL scripts (e.g. pi-H3 1.5) require a newer sd.cpp engine. Run update.bat.")
+        raise EngineError("DGL scripts require a newer sd.cpp engine. Run update.bat.")
     cmd: list[str] = [str(sd_cli), "-M", "dgl", "--script", str(script_path)]
     if dgl_args and "--dgl-arg" in known:
         for k, v in dgl_args.items():
@@ -794,6 +828,12 @@ def build_dgl_cmd(
         cmd += ["--max-vram", max_vram]
     if max_ram and "--max-ram" in known:
         cmd += ["--max-ram", max_ram]
+    seg_mode = segmented_compute_arg(segmented_compute)
+    if seg_mode:
+        if "--segmented-compute" in known:
+            cmd += ["--segmented-compute", seg_mode]
+        elif seg_mode == "off" and "--disable-segmented-compute" in known:
+            cmd.append("--disable-segmented-compute")
     cmd += auto_fit_args(sd_cli, auto_fit)
     cmd.append("-v")
     return cmd

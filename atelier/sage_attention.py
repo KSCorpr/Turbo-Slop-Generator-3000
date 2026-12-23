@@ -69,6 +69,28 @@ def spark_available(cli, gpu):
             and not _is_non_cuda_manifest(cli))
 
 
+def recommended_sage_version(gpu) -> str | None:
+    """Return the highest CUDA SageAttention kernel supported by ``gpu`` (sd.cpp PR #2663)."""
+    if not gpu_supported(gpu):
+        return None
+    cap = _compute_cap(gpu)
+    if cap:
+        if cap >= (12, 0):
+            return 'sage3'
+        if cap == (9, 0):
+            return 'sage2'
+        if cap >= (8, 9):
+            return 'sage2++'
+        return 'sage1'
+    if gpu.arch == 'blackwell':
+        return 'sage3'
+    if gpu.arch == 'ada':
+        return 'sage2++'
+    if gpu.arch == 'hopper':
+        return 'sage2'
+    return 'sage1'
+
+
 def availability(cli, gpu_index=None, *, all_gpus=False):
     """GPU/CLI eligibility, not a benchmark or proof of compiled CUDA kernels."""
     from .engine import sdcpp
@@ -82,7 +104,9 @@ def availability(cli, gpu_index=None, *, all_gpus=False):
         return False, 'The installed engine does not expose --sage-attn. Run update.bat, then refresh support.'
     if _is_non_cuda_manifest(cli):
         return False, 'SageAttention requires a CUDA engine. Install the CUDA variant and refresh support.'
-    return True, (f'{gpu.name}: GPU and CLI support detected. Requires a CUDA build with SageAttention kernels. '
+    ver = recommended_sage_version(gpu)
+    ver_note = f' (auto kernel: {ver})' if ver else ''
+    return True, (f'{gpu.name}: GPU and CLI support detected{ver_note}. Requires a CUDA build with SageAttention kernels. '
                   'Changes numerical results; compare quality and total generation time at a fixed seed.')
 
 
